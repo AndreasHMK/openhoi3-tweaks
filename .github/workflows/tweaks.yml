@@ -1,0 +1,78 @@
+name: Build with tweaks
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: OpenHOI3 version tag to build
+        required: true
+        default: v1.1.2
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Keep line endings as they are
+        run: git config --global core.autocrlf false
+
+      - name: Fetch the tweaks
+        uses: actions/checkout@v4
+        with:
+          path: tweaks
+
+      - name: Fetch the engine
+        uses: actions/checkout@v4
+        with:
+          repository: Dsafe1/OpenHOI3
+          ref: ${{ inputs.version }}
+          path: engine
+          fetch-depth: 0
+
+      - name: Apply the tweaks
+        shell: pwsh
+        working-directory: engine
+        run: |
+          $patches = Get-ChildItem ../tweaks -Filter *.patch | Sort-Object Name
+          if (-not $patches) { throw 'No .patch files found in the repository root.' }
+          git -c user.name=tweaks -c user.email=tweaks@localhost am --3way $patches.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'A tweak did not apply to this version. The log above names it.' }
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+
+      - name: Fetch Godot
+        id: godot
+        shell: pwsh
+        working-directory: engine
+        run: |
+          $version = (Select-String -Path .github/workflows/build.yml -Pattern "GODOT_VERSION: '([^']+)'").Matches[0].Groups[1].Value
+          $lines = powershell -NoProfile -ExecutionPolicy Bypass -File tools/fetch_godot.ps1 -Into "$env:RUNNER_TEMP\godot" -Version $version
+          if ($LASTEXITCODE -ne 0) { $lines; exit 1 }
+          $lines
+          "editor=$($lines | Select-Object -Last 1)" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        working-directory: engine
+        run: dotnet test tests/OpenHOI3.Tests
+
+      - name: Build
+        shell: pwsh
+        working-directory: engine
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools/build_release.ps1 -Latest -Godot '${{ steps.godot.outputs.editor }}'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Keep the engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenHOI3-tweaked-${{ inputs.version }}
+          path: engine/export/release/OpenHOI3-engine-latest.zip
+          if-no-files-found: error
