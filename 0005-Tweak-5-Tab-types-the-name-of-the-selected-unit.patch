@@ -1,0 +1,113 @@
+From 3feda1b41a1d9606640467e430bfb8753fe4eed6 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 09:30:43 +0100
+Subject: [PATCH 5/5] Tweak 5: Tab types the name of the selected unit
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ src/Screens/CUnitHeaderEntry.cs | 31 ++++++++++++++++++++++++++++
+ src/Screens/CUnitPanel.cs       | 36 +++++++++++++++++++++++++++++++++
+ 2 files changed, 67 insertions(+)
+
+diff --git a/src/Screens/CUnitHeaderEntry.cs b/src/Screens/CUnitHeaderEntry.cs
+index fc81c3b..78a8cc1 100644
+--- a/src/Screens/CUnitHeaderEntry.cs
++++ b/src/Screens/CUnitHeaderEntry.cs
+@@ -85,6 +85,12 @@ public sealed class CUnitHeaderEntry : CUnitPanelEntry
+ 				editor.CaretToStart();
+ 				_name.ReadOnly = row;
+ 				_editable = !row && player is { } playing && unit.Owner == playing;
++				// Ours: a press anywhere else takes the keyboard from the name, so that it is saved, and Enter leaves it.
++				if (_editable)
++				{
++					_name.GivesUpKeyboard = true;
++					_name.Entered += StopNaming;
++				}
+ 			}
+ 		}
+ 		_strength = window.FindTextBox("unitstrength");
+@@ -186,6 +192,31 @@ public sealed class CUnitHeaderEntry : CUnitPanelEntry
+ 		return _editable && _name?.Editor is { } editor ? CUnitPanelText.Rename(_unit.Owner, _unit, editor.Text) : null;
+ 	}
+ 
++	/// <summary>Whether the name is being typed into.</summary>
++	public bool IsNaming => _editable && _name?.HasKeyboard == true;
++
++	/// <summary>Ours: the keyboard given to the name, the caret at its left. Answers whether it was.</summary>
++	public bool StartNaming()
++	{
++		if (!_editable || _name?.Editor is not { } editor || !_name.IsVisibleInTree())
++		{
++			return false;
++		}
++		editor.CaretToStart();
++		_name.TakeKeyboard();
++		return true;
++	}
++
++	/// <summary>Ours: the keyboard taken from the name.</summary>
++	public void StopNaming()
++	{
++		if (_name is not null && _context.KeyboardFocus == _name)
++		{
++			_context.KeyboardFocus = null;
++			_name.QueueRedraw();
++		}
++	}
++
+ 	/// <summary>A row marked with Shift shows its "select this" button 15 pixels right of its place.</summary>
+ 	public void SetKept(bool kept)
+ 	{
+diff --git a/src/Screens/CUnitPanel.cs b/src/Screens/CUnitPanel.cs
+index 631078e..59609b6 100644
+--- a/src/Screens/CUnitPanel.cs
++++ b/src/Screens/CUnitPanel.cs
+@@ -335,8 +335,44 @@ public partial class CUnitPanel : Control
+ 		Visible = (_unit is not null && _list is not null) || _multi is { Visible: true };
+ 	}
+ 
++	private bool _wasNaming;
++
++	/// <summary>
++	/// Ours: Tab starts typing the name of the one unit selected; while it is typed, Tab, Enter or Escape leaves the
++	/// name, saved, and the unit stays selected.
++	/// </summary>
++	public override void _Input(InputEvent @event)
++	{
++		if (@event is not InputEventKey { Pressed: true, Echo: false } key || _header is not { } header || !IsVisibleInTree())
++		{
++			return;
++		}
++		if (header.IsNaming)
++		{
++			if (key.Keycode is Key.Tab or Key.Escape or Key.Enter or Key.KpEnter)
++			{
++				header.StopNaming();
++				GetViewport().SetInputAsHandled();
++			}
++		}
++		else if (key.Keycode == Key.Tab && !key.CtrlPressed && !key.AltPressed && !key.ShiftPressed && !key.MetaPressed
++			&& _selected.Count == 1
++			&& _context.KeyboardFocus is not { HasKeyboard: true } && _context.TypingElsewhere?.Invoke() != true
++			&& header.StartNaming())
++		{
++			GetViewport().SetInputAsHandled();
++		}
++	}
++
+ 	public override void _Process(double delta)
+ 	{
++		// Ours: the name is saved as soon as it is left, not only when the panel goes.
++		bool naming = _header?.IsNaming == true;
++		if (_wasNaming && !naming && _header?.TakeRename() is { } typed)
++		{
++			_simulation.Post(typed);
++		}
++		_wasNaming = naming;
+ 		FollowNewUnits();
+ 		FollowHeadquarters();
+ 		if (_disband is ({ IsOpen: true } dialog, { IsRemoved: true }))
+-- 
+2.43.0
+

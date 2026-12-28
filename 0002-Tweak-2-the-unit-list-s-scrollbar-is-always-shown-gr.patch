@@ -1,0 +1,48 @@
+From 7661e6cc7613cc71a95e050c26f29aaf1f6ecad3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 09:30:32 +0100
+Subject: [PATCH 2/5] Tweak 2: the unit list's scrollbar is always shown,
+ greyed when all rows fit
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ src/Screens/CMultiUnitPanel.cs | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/Screens/CMultiUnitPanel.cs b/src/Screens/CMultiUnitPanel.cs
+index 43e8976..528dcaf 100644
+--- a/src/Screens/CMultiUnitPanel.cs
++++ b/src/Screens/CMultiUnitPanel.cs
+@@ -354,7 +354,7 @@ public partial class CMultiUnitPanel : Control
+ 	/// <summary>The mouse wheel over the rows, while the slider is up: one notch, one row.</summary>
+ 	public override void _Input(InputEvent @event)
+ 	{
+-		if (!Visible || _slider is not { Visible: true } slider || _window is null
++		if (!Visible || _slider is not { Visible: true } slider || _window is null || _rowUnits.Count <= RowsThatFit()
+ 			|| @event is not InputEventMouseButton { Pressed: true } wheel
+ 			|| wheel.ButtonIndex is not (MouseButton.WheelUp or MouseButton.WheelDown))
+ 		{
+@@ -594,11 +594,18 @@ public partial class CMultiUnitPanel : Control
+ 		int rows = _rowUnits.Count;
+ 		float x = 0f;
+ 		int first = 0;
+-		if (rows > fit && fit > 0)
++		// Ours: the slider stands beside the rows however many there are, greyed where they all fit, so that the rows
++		// never shift sideways.
++		if (rows > 0 && fit > 0)
+ 		{
+ 			x += _offset.X;
+ 			CGuiScrollbar slider = Slider(fit);
+ 			slider.Visible = true;
++			EGreying greying = rows > fit ? EGreying.Inherit : EGreying.Greyed;
++			if (slider.Greying != greying)
++			{
++				slider.Greying = greying;
++			}
+ 			first = CMultiUnitText.FirstRow(rows, fit, FromTop(slider));
+ 		}
+ 		else if (_slider is not null)
+-- 
+2.43.0
+

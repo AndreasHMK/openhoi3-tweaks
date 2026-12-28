@@ -1,0 +1,46 @@
+From b1968c84dea6146d4c69190947893ab9119104ea Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 09:30:32 +0100
+Subject: [PATCH 4/5] Tweak 4: Escape deselects only the top unit of the list
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ src/Map/CMapView.cs | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index 8826d5c..cce0781 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -7,6 +7,7 @@ using OpenHOI3.Content.Map;
+ using OpenHOI3.Gfx;
+ using OpenHOI3.Gui;
+ using OpenHOI3.Interface.Map;
++using OpenHOI3.Interface.Screens;
+ using OpenHOI3.Interface.Sound;
+ using OpenHOI3.Sim;
+ using OpenHOI3.Sim.Agents;
+@@ -2105,8 +2106,17 @@ public partial class CMapView : Node2D
+ 				break;
+ 			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape }
+ 				when _selection.Count > 0 || _units.Count > 0:
+-				// Escape with anything selected lets it all go (provinceview.md, section 1).
+-				ClearSelection();
++				// Ours: with several units selected Escape lets go only the top one of their list; else all goes, as the
++				// original has it (provinceview.md, section 1).
++				if (_selection.Count == 0 && _units.Count > 1)
++				{
++					CUnit top = CUnitListOrder.Sorted(_units.Units)[0];
++					ChangeUnits(selection => selection.Remove(top));
++				}
++				else
++				{
++					ClearSelection();
++				}
+ 				GetViewport().SetInputAsHandled();
+ 				break;
+ 		}
+-- 
+2.43.0
+

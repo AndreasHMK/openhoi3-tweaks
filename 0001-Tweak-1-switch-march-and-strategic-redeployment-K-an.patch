@@ -1,0 +1,320 @@
+From 1df612a5c6245cdcac05e267d4616a3dd641b41c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 09:30:12 +0100
+Subject: [PATCH 1/5] Tweak 1: switch march and strategic redeployment (K and
+ button)
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ .../Commands/CConvertOrderCommand.cs          | 106 ++++++++++++++++++
+ src/CSession.cs                               |  29 +++++
+ src/Screens/CConvertOrderButton.cs            |  63 +++++++++++
+ src/Screens/CMultiUnitPanel.cs                |  33 ++++++
+ 4 files changed, 231 insertions(+)
+ create mode 100644 lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs
+ create mode 100644 src/Screens/CConvertOrderButton.cs
+
+diff --git a/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs b/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs
+new file mode 100644
+index 0000000..f031a1d
+--- /dev/null
++++ b/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs
+@@ -0,0 +1,106 @@
++using System.Collections.Generic;
++using System.Linq;
++using OpenHOI3.Sim.Countries;
++using OpenHOI3.Sim.Missions;
++using OpenHOI3.Sim.Movement;
++using OpenHOI3.Sim.Units;
++
++namespace OpenHOI3.Sim.Commands;
++
++/// <summary>
++/// A country turning a land unit's march into a strategic redeployment, or back, keeping
++/// the way the unit is on. Ours: the original has no such command, and the AI never posts it.
++///
++/// Into a redeployment it asks what giving one asks. Out of one, a unit keeps the attack
++/// delay the redeployment left it, and while that delay runs it loses what it had walked
++/// towards the next province, so that the delay cannot be marched past.
++/// </summary>
++public sealed class CConvertOrderCommand : CCommand
++{
++	private readonly CCountryTag _country;
++	private readonly int _unit;
++	private readonly bool _redeploy;
++
++	public CConvertOrderCommand(CCountryTag country, int unit, bool redeploy)
++	{
++		_country = country;
++		_unit = unit;
++		_redeploy = redeploy;
++	}
++
++	public override string ToString() => $"convert unit {_unit} to {(_redeploy ? "redeployment" : "march")}";
++
++	/// <summary>Whether the unit's march may be turned into a redeployment, or with <c>redeploy</c> false back.</summary>
++	public static bool MayConvert(CGameState state, CUnit unit, bool redeploy)
++	{
++		if (!CMovementRules.IsLandUnit(unit) || !unit.IsMoving || unit.IsRetreating || unit.IsFighting)
++		{
++			return false;
++		}
++		if (!redeploy)
++		{
++			return unit.Order == EUnitOrder.StrategicRedeployment;
++		}
++		// A plain right click leaves no order; the orders window's move leaves one.
++		return unit.Order is EUnitOrder.None or EUnitOrder.Move
++			&& state.Country(unit.Owner) is { } country
++			&& CUnitOrders.MayGive(state, country, unit, EUnitOrder.StrategicRedeployment, state.Province(unit.Path[^1]));
++	}
++
++	/// <summary>
++	/// The units a press switches, and which way. While any of them marches and may redeploy, those are put on
++	/// redeployment and the rest are left as they are; only with none such are those redeploying turned back into marches.
++	/// </summary>
++	public static List<CUnit> Switching(CGameState state, IEnumerable<CUnit> units, out bool redeploy)
++	{
++		var list = units.ToList();
++		bool any = list.Any(unit => MayConvert(state, unit, redeploy: true));
++		redeploy = any;
++		return list.Where(unit => MayConvert(state, unit, any)).ToList();
++	}
++
++	public override bool MayExecute(CGameState state)
++	{
++		return state.Country(_country) is { } country && Find(country) is { } unit && MayConvert(state, unit, _redeploy);
++	}
++
++	public override void Execute(CGameState state)
++	{
++		if (state.Country(_country) is not { } country || Find(country) is not { } unit
++			|| !MayConvert(state, unit, _redeploy))
++		{
++			return;
++		}
++		if (_redeploy)
++		{
++			int target = unit.Path[^1];
++			CUnitOrders.Clear(unit);
++			unit.Order = EUnitOrder.StrategicRedeployment;
++			unit.OrderProvince = target;
++			unit.Mission = new CMission
++			{
++				Stance = CMission.Defensive,
++				StartHour = state.TotalHours,
++				Stop = CAirMissions.OrganisationLimit(state, CMission.Defensive),
++			};
++			return;
++		}
++		CUnitOrders.Clear(unit);
++		if (unit.AttackDelay > CFixedPoint.Zero)
++		{
++			unit.MovementProgress = CFixedPoint.Zero;
++		}
++	}
++
++	private CUnit? Find(CCountry country)
++	{
++		foreach (CUnit unit in country.AllUnits())
++		{
++			if (unit.Id == _unit)
++			{
++				return unit;
++			}
++		}
++		return null;
++	}
++}
+diff --git a/src/CSession.cs b/src/CSession.cs
+index 7561448..1a7cf47 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -3299,6 +3299,10 @@ public partial class CSession : Node
+ 					_mapView.CentreOn(home.ActingCapital);
+ 				}
+ 				break;
++			case Key.K when !key.CtrlPressed && !key.AltPressed && !key.MetaPressed && !key.ShiftPressed:
++				// Ours: the selected units' marches put on strategic redeployment, or with all on it taken off.
++				ConvertOrders();
++				break;
+ 			case Key.H:
+ 				// The original's key for its render_hierarchy setting.
+ 				if (_mapView.Counters is { } counters)
+@@ -3311,6 +3315,31 @@ public partial class CSession : Node
+ 		}
+ 	}
+ 
++	/// <summary>Puts the selected units' marches on strategic redeployment, or with all on it takes them off.</summary>
++	private void ConvertOrders()
++	{
++		if (Player is not { } player)
++		{
++			return;
++		}
++		List<CUnit> units = _mapView.Units.Units
++			.Where(unit => unit.Owner == player.Tag && CMovementRules.IsLandUnit(unit)).ToList();
++		if (units.Count == 0)
++		{
++			return;
++		}
++		List<CUnit> switching = CConvertOrderCommand.Switching(State, units, out bool redeploy);
++		foreach (CUnit unit in switching)
++		{
++			_simulation.Post(new CConvertOrderCommand(player.Tag, unit.Id, redeploy));
++		}
++		if (switching.Count > 0)
++		{
++			_ordered = true;
++		}
++		Sounds?.PlayUnlessPlaying(switching.Count > 0 ? "click" : CSelectionSounds.Refused);
++	}
++
+ 	/// <summary>
+ 	/// The Wiki or the mod window hidden, whichever is shown - both, the one that had the focus later, which stands in
+ 	/// front: one an Escape. Answers whether one was.
+diff --git a/src/Screens/CConvertOrderButton.cs b/src/Screens/CConvertOrderButton.cs
+new file mode 100644
+index 0000000..03fd868
+--- /dev/null
++++ b/src/Screens/CConvertOrderButton.cs
+@@ -0,0 +1,63 @@
++using System;
++using Godot;
++
++namespace OpenHOI3.Screens;
++
++/// <summary>
++/// Ours: the button among those of several selected land units that puts their marches on strategic redeployment, and
++/// where all are on it takes them off, as the K key does. Its pictures are held here, so that it asks nothing of a mod's
++/// interface files and a new version of the mod does not lose it.
++/// </summary>
++public partial class CConvertOrderButton : TextureButton
++{
++	/// <summary>Where it stands, between the higher command button and the load buttons.</summary>
++	private static readonly Vector2 Place = new(104f, 26f);
++	private static readonly Vector2 Shown = new(22f, 15f);
++
++	private static readonly string ReadyPicture = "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";
++	private static readonly string ActivePicture = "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";
++	private static readonly string OffPicture = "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";
++
++	private Texture2D? _ready;
++	private Texture2D? _active;
++
++	public static CConvertOrderButton Create()
++	{
++		var button = new CConvertOrderButton
++		{
++			IgnoreTextureSize = true,
++			StretchMode = StretchModeEnum.Scale,
++			TextureFilter = TextureFilterEnum.LinearWithMipmaps,
++			FocusMode = FocusModeEnum.None,
++			Position = Place,
++			Size = Shown,
++			Disabled = true,
++		};
++		button._ready = Picture(ReadyPicture);
++		button._active = Picture(ActivePicture);
++		button.TextureNormal = button._ready;
++		button.TextureDisabled = Picture(OffPicture);
++		button.ButtonDown += () => button.SelfModulate = new Color(0.75f, 0.75f, 0.75f);
++		button.ButtonUp += () => button.SelfModulate = Colors.White;
++		return button;
++	}
++
++	/// <param name="mayPress">Whether any selected unit can be switched.</param>
++	/// <param name="redeploy">Whether a press puts units on redeployment; else it takes them all off.</param>
++	public void SetState(bool mayPress, bool redeploy)
++	{
++		Disabled = !mayPress;
++		TextureNormal = mayPress && !redeploy ? _active : _ready;
++		TooltipText = mayPress && !redeploy
++			? "All on strategic redeployment: return to a normal move (K)"
++			: "Put the marching units on strategic redeployment (K)";
++	}
++
++	private static Texture2D Picture(string png)
++	{
++		var image = new Image();
++		image.LoadPngFromBuffer(Convert.FromBase64String(png));
++		image.GenerateMipmaps();
++		return ImageTexture.CreateFromImage(image);
++	}
++}
+diff --git a/src/Screens/CMultiUnitPanel.cs b/src/Screens/CMultiUnitPanel.cs
+index 0072810..43e8976 100644
+--- a/src/Screens/CMultiUnitPanel.cs
++++ b/src/Screens/CMultiUnitPanel.cs
+@@ -10,6 +10,7 @@ using OpenHOI3.Interface.Tooltips;
+ using OpenHOI3.Sim;
+ using OpenHOI3.Sim.Commands;
+ using OpenHOI3.Sim.Countries;
++using OpenHOI3.Sim.Movement;
+ using OpenHOI3.Sim.Units;
+ 
+ namespace OpenHOI3.Screens;
+@@ -45,6 +46,7 @@ public partial class CMultiUnitPanel : Control
+ 	private CConfirmDialog? _disbandAsked;
+ 	private int _disbandCount;
+ 	private CGuiButton? _higher;
++	private CConvertOrderButton? _convert;
+ 	private CGuiScrollbarType? _sliderType;
+ 	private CGuiScrollbar? _slider;
+ 	private int _sliderFit;
+@@ -203,6 +205,13 @@ public partial class CMultiUnitPanel : Control
+ 			_sliderType = fileSlider.GuiType as CGuiScrollbarType;
+ 			fileSlider.Visible = false;
+ 		}
++		// Ours: march and strategic redeployment switched for every selected unit that may.
++		if (_player is not null)
++		{
++			_convert = CConvertOrderButton.Create();
++			_convert.Pressed += ConvertOrders;
++			_window.AddChild(_convert);
++		}
+ 		_restructures = CRestructureWindow.IsDeclared(_context);
+ 		_window.SetTooltips(element => element == "reorganizebutton" && OffersRestructure(_simulation.State)
+ 			? CRestructureText.ButtonTooltip(_context.Localisation.Localise, MayRestructure(_simulation.State))
+@@ -506,6 +515,14 @@ public partial class CMultiUnitPanel : Control
+ 		{
+ 			_detachAll.Disabled = _player is null || CAttachText.Detachable(_units).Count == 0;
+ 		}
++		if (_convert is not null)
++		{
++			// Land units only: fleets and air units have no such button.
++			_convert.Visible = _units.TrueForAll(CMovementRules.IsLandUnit);
++			List<CUnit> switching = CConvertOrderCommand.Switching(state,
++				_units.Where(unit => unit.Owner == _player!.Tag), out bool redeploy);
++			_convert.SetState(switching.Count > 0, redeploy);
++		}
+ 		if (_higher is not null)
+ 		{
+ 			_higher.Disabled = _player is null || CAttachText.ForHigher(_simulation.State, _units).Count == 0;
+@@ -771,6 +788,22 @@ public partial class CMultiUnitPanel : Control
+ 		}
+ 	}
+ 
++	/// <summary>Ours: the selected units put on strategic redeployment, or with all on it taken off.</summary>
++	private void ConvertOrders()
++	{
++		if (_player is null)
++		{
++			return;
++		}
++		List<CUnit> switching = CConvertOrderCommand.Switching(_simulation.State,
++			_units.Where(unit => unit.Owner == _player.Tag), out bool redeploy);
++		foreach (CUnit unit in switching)
++		{
++			Post(new CConvertOrderCommand(unit.Owner, unit.Id, redeploy), unit);
++		}
++		_context.Sounds?.PlayUnlessPlaying("click");
++	}
++
+ 	/// <summary><c>load_multiunit</c>: a load for each selected unit, all naming the fleet found.</summary>
+ 	private void Load()
+ 	{
+-- 
+2.43.0
+

@@ -1,0 +1,118 @@
+From 11a9e87f110e86a6bb463b39556fd1f4c49b9001 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 28 Dec 2026 09:30:32 +0100
+Subject: [PATCH 3/5] Tweak 3: the list of selected units is ordered by level
+ and headquarters
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ .../Screens/CUnitListOrder.cs                 | 72 +++++++++++++++++++
+ src/Screens/CMultiUnitPanel.cs                |  5 +-
+ 2 files changed, 75 insertions(+), 2 deletions(-)
+ create mode 100644 lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs
+
+diff --git a/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs b/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs
+new file mode 100644
+index 0000000..4a98b8b
+--- /dev/null
++++ b/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs
+@@ -0,0 +1,72 @@
++using System;
++using System.Collections.Generic;
++using System.Linq;
++using OpenHOI3.Sim.Units;
++
++namespace OpenHOI3.Interface.Screens;
++
++/// <summary>
++/// Ours: the order the list of several selected units is shown in. The selection itself keeps the order in which the
++/// units were picked, which the merge and reorganise buttons read.
++///
++/// Land units stand by their level - theatre, army group, army, corps, division - with the divisions of a single brigade
++/// or regiment at the very bottom. Within a level they stand by their superiors, so that the units of one headquarters
++/// are together and in the order the headquarters themselves are listed. Fleets and air units keep the order picked.
++/// </summary>
++public static class CUnitListOrder
++{
++	public static List<CUnit> Sorted(IReadOnlyList<CUnit> units)
++	{
++		if (units.Any(unit => unit.Kind is EUnitKind.Navy or EUnitKind.Air))
++		{
++			return units.ToList();
++		}
++		var sorted = units.ToList();
++		sorted.Sort(Compare);
++		return sorted;
++	}
++
++	private static int Compare(CUnit left, CUnit right)
++	{
++		int order = Level(left).CompareTo(Level(right));
++		if (order != 0)
++		{
++			return order;
++		}
++		List<CUnit> a = Chain(left);
++		List<CUnit> b = Chain(right);
++		for (int i = 0; i < Math.Min(a.Count, b.Count); i++)
++		{
++			if (ReferenceEquals(a[i], b[i]))
++			{
++				continue;
++			}
++			// Two units of one superior stand as the order of battle has them; two with none, by their numbers.
++			int place = Place(a[i]).CompareTo(Place(b[i]));
++			return place != 0 ? place : a[i].Id.CompareTo(b[i].Id);
++		}
++		return a.Count.CompareTo(b.Count);
++	}
++
++	private static int Level(CUnit unit)
++	{
++		return unit.Kind == EUnitKind.Division && unit.SubUnits.Count == 1 ? (int)EUnitKind.Division + 1 : (int)unit.Kind;
++	}
++
++	/// <summary>The unit's superiors from the top down, and the unit itself last.</summary>
++	private static List<CUnit> Chain(CUnit unit)
++	{
++		var chain = new List<CUnit>();
++		for (CUnit? at = unit; at is not null; at = at.Parent)
++		{
++			chain.Add(at);
++		}
++		chain.Reverse();
++		return chain;
++	}
++
++	private static int Place(CUnit unit)
++	{
++		return unit.Parent?.Children.IndexOf(unit) ?? 0;
++	}
++}
+diff --git a/src/Screens/CMultiUnitPanel.cs b/src/Screens/CMultiUnitPanel.cs
+index 528dcaf..b1df3f0 100644
+--- a/src/Screens/CMultiUnitPanel.cs
++++ b/src/Screens/CMultiUnitPanel.cs
+@@ -303,7 +303,7 @@ public partial class CMultiUnitPanel : Control
+ 		Visible = _units.Count >= 2 && _window is not null;
+ 		var selected = new HashSet<CUnit>(_units, ReferenceEqualityComparer.Instance);
+ 		_kept.RemoveAll(unit => !selected.Contains(unit));
+-		if (!_rowUnits.SequenceEqual(_units))
++		if (!_rowUnits.SequenceEqual(CUnitListOrder.Sorted(_units)))
+ 		{
+ 			CloseUpgrades();
+ 			RebuildRows();
+@@ -706,7 +706,8 @@ public partial class CMultiUnitPanel : Control
+ 			return;
+ 		}
+ 		CGameState state = _simulation.State;
+-		foreach (CUnit unit in _units)
++		// Ours: listed by level and superior (CUnitListOrder); the selection keeps its own order.
++		foreach (CUnit unit in CUnitListOrder.Sorted(_units))
+ 		{
+ 			if (state.Country(unit.Owner) is not null)
+ 			{
+-- 
+2.43.0
+
