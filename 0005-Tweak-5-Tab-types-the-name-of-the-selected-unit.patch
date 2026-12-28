@@ -1,4 +1,4 @@
-From 3feda1b41a1d9606640467e430bfb8753fe4eed6 Mon Sep 17 00:00:00 2001
+From ecbd7bf1f70aca207ff7715188e1988a00da8499 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 09:30:43 +0100
 Subject: [PATCH 5/5] Tweak 5: Tab types the name of the selected unit
@@ -11,7 +11,7 @@ Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
  2 files changed, 67 insertions(+)
 
 diff --git a/src/Screens/CUnitHeaderEntry.cs b/src/Screens/CUnitHeaderEntry.cs
-index fc81c3b..78a8cc1 100644
+index 8a6e6e2e..dbfc3a06 100644
 --- a/src/Screens/CUnitHeaderEntry.cs
 +++ b/src/Screens/CUnitHeaderEntry.cs
 @@ -85,6 +85,12 @@ public sealed class CUnitHeaderEntry : CUnitPanelEntry
@@ -27,7 +27,7 @@ index fc81c3b..78a8cc1 100644
  			}
  		}
  		_strength = window.FindTextBox("unitstrength");
-@@ -186,6 +192,31 @@ public sealed class CUnitHeaderEntry : CUnitPanelEntry
+@@ -189,6 +195,31 @@ public sealed class CUnitHeaderEntry : CUnitPanelEntry
  		return _editable && _name?.Editor is { } editor ? CUnitPanelText.Rename(_unit.Owner, _unit, editor.Text) : null;
  	}
  
@@ -60,7 +60,7 @@ index fc81c3b..78a8cc1 100644
  	public void SetKept(bool kept)
  	{
 diff --git a/src/Screens/CUnitPanel.cs b/src/Screens/CUnitPanel.cs
-index 631078e..59609b6 100644
+index 631078eb..59609b6b 100644
 --- a/src/Screens/CUnitPanel.cs
 +++ b/src/Screens/CUnitPanel.cs
 @@ -335,8 +335,44 @@ public partial class CUnitPanel : Control

@@ -1,4 +1,4 @@
-From b1968c84dea6146d4c69190947893ab9119104ea Mon Sep 17 00:00:00 2001
+From 964be1550f3567c52687900a228478c3384c6b94 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 09:30:32 +0100
 Subject: [PATCH 4/5] Tweak 4: Escape deselects only the top unit of the list
@@ -10,7 +10,7 @@ Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
  1 file changed, 12 insertions(+), 2 deletions(-)
 
 diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
-index 8826d5c..cce0781 100644
+index 8826d5c4..cce07816 100644
 --- a/src/Map/CMapView.cs
 +++ b/src/Map/CMapView.cs
 @@ -7,6 +7,7 @@ using OpenHOI3.Content.Map;

@@ -1,4 +1,4 @@
-From 11a9e87f110e86a6bb463b39556fd1f4c49b9001 Mon Sep 17 00:00:00 2001
+From b9e3c74c5a5ff7458d484245b21ed76b6e975076 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 09:30:32 +0100
 Subject: [PATCH 3/5] Tweak 3: the list of selected units is ordered by level
@@ -14,7 +14,7 @@ Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
 
 diff --git a/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs b/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs
 new file mode 100644
-index 0000000..4a98b8b
+index 00000000..4a98b8b1
 --- /dev/null
 +++ b/lib/OpenHOI3.Interface/Screens/CUnitListOrder.cs
 @@ -0,0 +1,72 @@
@@ -91,19 +91,19 @@ index 0000000..4a98b8b
 +	}
 +}
 diff --git a/src/Screens/CMultiUnitPanel.cs b/src/Screens/CMultiUnitPanel.cs
-index 528dcaf..b1df3f0 100644
+index c6720792..964f7de5 100644
 --- a/src/Screens/CMultiUnitPanel.cs
 +++ b/src/Screens/CMultiUnitPanel.cs
-@@ -303,7 +303,7 @@ public partial class CMultiUnitPanel : Control
+@@ -306,7 +306,7 @@ public partial class CMultiUnitPanel : Control
  		Visible = _units.Count >= 2 && _window is not null;
  		var selected = new HashSet<CUnit>(_units, ReferenceEqualityComparer.Instance);
  		_kept.RemoveAll(unit => !selected.Contains(unit));
 -		if (!_rowUnits.SequenceEqual(_units))
 +		if (!_rowUnits.SequenceEqual(CUnitListOrder.Sorted(_units)))
  		{
+ 			_boarding = null;
  			CloseUpgrades();
- 			RebuildRows();
-@@ -706,7 +706,8 @@ public partial class CMultiUnitPanel : Control
+@@ -717,7 +717,8 @@ public partial class CMultiUnitPanel : Control
  			return;
  		}
  		CGameState state = _simulation.State;

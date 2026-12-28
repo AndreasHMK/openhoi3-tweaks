@@ -1,4 +1,4 @@
-From 1df612a5c6245cdcac05e267d4616a3dd641b41c Mon Sep 17 00:00:00 2001
+From 5d4d5368351dae7176a5dd6a2953ee85fc935daa Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Mon, 28 Dec 2026 09:30:12 +0100
 Subject: [PATCH 1/5] Tweak 1: switch march and strategic redeployment (K and
@@ -17,7 +17,7 @@ Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
 
 diff --git a/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs b/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs
 new file mode 100644
-index 0000000..f031a1d
+index 00000000..f031a1d1
 --- /dev/null
 +++ b/lib/OpenHOI3.Sim/Commands/CConvertOrderCommand.cs
 @@ -0,0 +1,106 @@
@@ -128,10 +128,10 @@ index 0000000..f031a1d
 +	}
 +}
 diff --git a/src/CSession.cs b/src/CSession.cs
-index 7561448..1a7cf47 100644
+index d02e31b1..7dfbf66f 100644
 --- a/src/CSession.cs
 +++ b/src/CSession.cs
-@@ -3299,6 +3299,10 @@ public partial class CSession : Node
+@@ -3308,6 +3308,10 @@ public partial class CSession : Node
  					_mapView.CentreOn(home.ActingCapital);
  				}
  				break;
@@ -142,7 +142,7 @@ index 7561448..1a7cf47 100644
  			case Key.H:
  				// The original's key for its render_hierarchy setting.
  				if (_mapView.Counters is { } counters)
-@@ -3311,6 +3315,31 @@ public partial class CSession : Node
+@@ -3320,6 +3324,31 @@ public partial class CSession : Node
  		}
  	}
  
@@ -176,7 +176,7 @@ index 7561448..1a7cf47 100644
  	/// front: one an Escape. Answers whether one was.
 diff --git a/src/Screens/CConvertOrderButton.cs b/src/Screens/CConvertOrderButton.cs
 new file mode 100644
-index 0000000..03fd868
+index 00000000..03fd8682
 --- /dev/null
 +++ b/src/Screens/CConvertOrderButton.cs
 @@ -0,0 +1,63 @@
@@ -244,7 +244,7 @@ index 0000000..03fd868
 +	}
 +}
 diff --git a/src/Screens/CMultiUnitPanel.cs b/src/Screens/CMultiUnitPanel.cs
-index 0072810..43e8976 100644
+index 0589fdfa..143952fd 100644
 --- a/src/Screens/CMultiUnitPanel.cs
 +++ b/src/Screens/CMultiUnitPanel.cs
 @@ -10,6 +10,7 @@ using OpenHOI3.Interface.Tooltips;
@@ -263,7 +263,7 @@ index 0072810..43e8976 100644
  	private CGuiScrollbarType? _sliderType;
  	private CGuiScrollbar? _slider;
  	private int _sliderFit;
-@@ -203,6 +205,13 @@ public partial class CMultiUnitPanel : Control
+@@ -206,6 +208,13 @@ public partial class CMultiUnitPanel : Control
  			_sliderType = fileSlider.GuiType as CGuiScrollbarType;
  			fileSlider.Visible = false;
  		}
@@ -277,7 +277,7 @@ index 0072810..43e8976 100644
  		_restructures = CRestructureWindow.IsDeclared(_context);
  		_window.SetTooltips(element => element == "reorganizebutton" && OffersRestructure(_simulation.State)
  			? CRestructureText.ButtonTooltip(_context.Localisation.Localise, MayRestructure(_simulation.State))
-@@ -506,6 +515,14 @@ public partial class CMultiUnitPanel : Control
+@@ -517,6 +526,14 @@ public partial class CMultiUnitPanel : Control
  		{
  			_detachAll.Disabled = _player is null || CAttachText.Detachable(_units).Count == 0;
  		}
@@ -292,7 +292,7 @@ index 0072810..43e8976 100644
  		if (_higher is not null)
  		{
  			_higher.Disabled = _player is null || CAttachText.ForHigher(_simulation.State, _units).Count == 0;
-@@ -771,6 +788,22 @@ public partial class CMultiUnitPanel : Control
+@@ -782,6 +799,22 @@ public partial class CMultiUnitPanel : Control
  		}
  	}
  
