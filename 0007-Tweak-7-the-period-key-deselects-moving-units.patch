@@ -1,0 +1,53 @@
+From 83bb7c344c5ad6e847c8e62c183d828229e7f943 Mon Sep 17 00:00:00 2001
+From: tweaks <tweaks@localhost>
+Date: Wed, 30 Dec 2026 15:08:45 +0100
+Subject: [PATCH 7/8] Tweak 7: the period key deselects moving units
+
+---
+ src/CSession.cs     | 2 ++
+ src/Map/CMapView.cs | 9 +++++++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/src/CSession.cs b/src/CSession.cs
+index 3cf6b6e7..e88b78ed 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -1610,6 +1610,8 @@ public partial class CSession : Node
+ 		// And under a window of the drawing library's that stands over the whole screen, whose scrollbar is at the
+ 		// screen's edge: the map is not to scroll unseen under it (modwindows.md, section 7, The title bar).
+ 		_mapView.WheelHeld = () => mainWindow() || CImGuiWindowFrame.CoversScreen;
++		_mapView.Typing = () => gui.KeyboardFocus is { HasKeyboard: true } || _console?.IsOpen == true
++			|| _modWindowsView?.IsTyping == true || _wikiView?.IsTyping == true;
+ 		_mapView.CounterDistance = () => Settings.CounterDistance;
+ 		_mapView.CameraSettings = () => (Settings.ZoomSpeed, Settings.ScrollSpeed, Settings.UseLegacyCamera);
+ 		_topBar.MenuPressed += _menu.Toggle;
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index cce07816..28824b19 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -2104,6 +2104,12 @@ public partial class CMapView : Node2D
+ 				GroupKey(group, key.CtrlPressed);
+ 				GetViewport().SetInputAsHandled();
+ 				break;
++			// The period key lets go of every selected unit that is moving.
++			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Period, CtrlPressed: false, AltPressed: false, ShiftPressed: false }
++				when _units.Count > 0 && Typing?.Invoke() != true:
++				ChangeUnits(selection => selection.RemoveWhere(unit => unit.IsMoving));
++				GetViewport().SetInputAsHandled();
++				break;
+ 			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape }
+ 				when _selection.Count > 0 || _units.Count > 0:
+ 				// Ours: with several units selected Escape lets go only the top one of their list; else all goes, as the
+@@ -2333,6 +2339,9 @@ public partial class CMapView : Node2D
+ 	/// </summary>
+ 	public Func<(bool Across, bool Down)>? ScrollKeysHeld { get; set; }
+ 
++	/// <summary>Whether something typed is being taken by a text box, so that a character key is no order to the map.</summary>
++	public Func<bool>? Typing { get; set; }
++
+ 	/// <summary>
+ 	/// Whether the pointer at the screen's edge scrolls the map: the original's, always; an enhanced game's option turns
+ 	/// it off, and a run driven by a script has it off, the pointer lying wherever it was left.
+-- 
+2.43.0
+

@@ -1,0 +1,69 @@
+From 037c49bc498fd5aa105d8b897ce864cadaebdf98 Mon Sep 17 00:00:00 2001
+From: tweaks <tweaks@localhost>
+Date: Tue, 29 Dec 2026 23:07:20 +0100
+Subject: [PATCH] Tweak 6: teleportselectionto moves every selected unit
+
+---
+ lib/OpenHOI3.Interface/Console/CConsoleRunner.cs | 11 ++++++++---
+ lib/OpenHOI3.Interface/Console/IConsoleHost.cs   |  3 +++
+ src/CSession.cs                                  |  1 +
+ 3 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/lib/OpenHOI3.Interface/Console/CConsoleRunner.cs b/lib/OpenHOI3.Interface/Console/CConsoleRunner.cs
+index 600ca521..ac7e929e 100644
+--- a/lib/OpenHOI3.Interface/Console/CConsoleRunner.cs
++++ b/lib/OpenHOI3.Interface/Console/CConsoleRunner.cs
+@@ -506,7 +506,9 @@ public sealed class CConsoleRunner
+ 		{
+ 			return Fail("Please specify the province id.");
+ 		}
+-		if (_host.SelectedUnit is not { } unit || (CMovementRules.IsLandUnit(unit) && unit.Transport is not null))
++		// Copied first, as a unit moved may change the selection. A land unit aboard a transport stays where it is.
++		var units = _host.SelectedUnits.Where(unit => !CMovementRules.IsLandUnit(unit) || unit.Transport is null).ToArray();
++		if (units.Length == 0)
+ 		{
+ 			return Fail("Select transportable unit first!");
+ 		}
+@@ -515,8 +517,11 @@ public sealed class CConsoleRunner
+ 		{
+ 			return Ok("");
+ 		}
+-		Cheat(ECheat.Teleport, unit.Owner, amount: unit.Id, province: province.Id);
+-		return Ok("Unit moved.");
++		foreach (var unit in units)
++		{
++			Cheat(ECheat.Teleport, unit.Owner, amount: unit.Id, province: province.Id);
++		}
++		return Ok(units.Length == 1 ? "Unit moved." : units.Length + " units moved.");
+ 	}
+ 
+ 	private CConsoleReply Date(string[] args)
+diff --git a/lib/OpenHOI3.Interface/Console/IConsoleHost.cs b/lib/OpenHOI3.Interface/Console/IConsoleHost.cs
+index 973b7848..cd59c1ab 100644
+--- a/lib/OpenHOI3.Interface/Console/IConsoleHost.cs
++++ b/lib/OpenHOI3.Interface/Console/IConsoleHost.cs
+@@ -30,6 +30,9 @@ public interface IConsoleHost
+ 	/// <summary>The first unit selected on the map.</summary>
+ 	CUnit? SelectedUnit { get; }
+ 
++	/// <summary>Every unit selected on the map.</summary>
++	IReadOnlyList<CUnit> SelectedUnits => SelectedUnit is { } unit ? new[] { unit } : System.Array.Empty<CUnit>();
++
+ 	/// <summary>Whether a command typed now would be run: a replay takes none.</summary>
+ 	bool TakesCommands { get; }
+ 
+diff --git a/src/CSession.cs b/src/CSession.cs
+index 7dfbf66f..3cf6b6e7 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -5155,6 +5155,7 @@ public partial class CSession : Node
+ 		public void CopyToClipboard(string text) => DisplayServer.ClipboardSet(text);
+ 
+ 		public CUnit? SelectedUnit => _session._mapView.Units.First;
++		public IReadOnlyList<CUnit> SelectedUnits => _session._mapView.Units.Units;
+ 
+ 		// Not between several machines: the console's commands are no player's orders (docs/multiplayer.md, section 6).
+ 		public bool TakesCommands => _session._simulation.TakesCommands && _session.Net is null;
+-- 
+2.43.0
+

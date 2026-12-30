@@ -1,0 +1,30 @@
+From e11b32b3dd4720cd2ed48bafef338fae576d9611 Mon Sep 17 00:00:00 2001
+From: tweaks <tweaks@localhost>
+Date: Wed, 30 Dec 2026 15:08:46 +0100
+Subject: [PATCH 8/8] Tweak 8: Ctrl and a digit with nothing selected clears
+ the group
+
+---
+ src/Map/CMapView.cs | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index 28824b19..0350ba69 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -2310,10 +2310,8 @@ public partial class CMapView : Node2D
+ 	{
+ 		if (ctrl)
+ 		{
+-			if (_units.Count > 0)
+-			{
+-				GroupStored?.Invoke(group, new List<CUnit>(_units.Units));
+-			}
++			// With nothing selected the group is emptied.
++			GroupStored?.Invoke(group, new List<CUnit>(_units.Units));
+ 			return;
+ 		}
+ 		if (_lastGroup == group && _units.First is { } first)
+-- 
+2.43.0
+
