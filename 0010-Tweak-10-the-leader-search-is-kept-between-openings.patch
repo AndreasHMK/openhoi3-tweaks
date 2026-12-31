@@ -1,0 +1,56 @@
+From 940fbd53fb56de7b00196605520f9012466b1b3a Mon Sep 17 00:00:00 2001
+From: tweaks <tweaks@localhost>
+Date: Thu, 31 Dec 2026 09:15:34 +0100
+Subject: [PATCH 10/10] Tweak 10: the leader search is kept between openings
+
+---
+ src/Screens/CLeaderSelectionPanel.cs | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/Screens/CLeaderSelectionPanel.cs b/src/Screens/CLeaderSelectionPanel.cs
+index 6c113b4a..b5b53256 100644
+--- a/src/Screens/CLeaderSelectionPanel.cs
++++ b/src/Screens/CLeaderSelectionPanel.cs
+@@ -49,6 +49,9 @@ public sealed class CLeaderSelectionPanel
+ 	private readonly List<CLeaderEntry> _rows = new();
+ 	private readonly List<CTraitFilterRow> _filterRows = new();
+ 	private readonly CLeaderSearch _search = new() { Names = s_searchNames, Traits = s_searchTraits, Deployed = s_searchDeployed };
++	/// <summary>The search as it was last left, for each kind of leader, until the game is shut.</summary>
++	private static readonly Dictionary<ELeaderType, (bool Open, string Text)> s_searchLeft = new();
++
+ 	private CGuiWindow? _searchWindow;
+ 	private CGuiTextBox? _searchText;
+ 
+@@ -415,9 +418,21 @@ public sealed class CLeaderSelectionPanel
+ 			box.Typed += () =>
+ 			{
+ 				_search.Text = box.Text;
++				s_searchLeft[_type] = (_search.Open, _search.Text);
+ 				Fill();
+ 			};
+ 		}
++		// As it was left. The box is not given the keyboard, so the map's keys still work.
++		if (s_searchLeft.TryGetValue(_type, out var left))
++		{
++			_search.Open = left.Open;
++			_search.Text = left.Text;
++			search.Visible = left.Open;
++			if (_searchText is not null)
++			{
++				_searchText.Text = left.Text;
++			}
++		}
+ 	}
+ 
+ 	/// <summary>Opens the search, its box given the keyboard, or shuts it, which leaves the list whole again.</summary>
+@@ -429,6 +444,7 @@ public sealed class CLeaderSelectionPanel
+ 		}
+ 		_search.Open = !_search.Open;
+ 		_searchWindow.Visible = _search.Open;
++		s_searchLeft[_type] = (_search.Open, _search.Text);
+ 		if (_search.Open)
+ 		{
+ 			_searchText?.TakeKeyboard();
+-- 
+2.43.0
+

@@ -1,0 +1,29 @@
+From 6f5876f7e4611e3c7276ac2e52799c43892ec77e Mon Sep 17 00:00:00 2001
+From: tweaks <tweaks@localhost>
+Date: Thu, 31 Dec 2026 09:15:33 +0100
+Subject: [PATCH 09/10] Tweak 9: the comma key deselects stationary units
+
+---
+ src/Map/CMapView.cs | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index 0350ba69..fc9a0825 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -2110,6 +2110,12 @@ public partial class CMapView : Node2D
+ 				ChangeUnits(selection => selection.RemoveWhere(unit => unit.IsMoving));
+ 				GetViewport().SetInputAsHandled();
+ 				break;
++			// The comma key is its opposite: it lets go of every selected unit that stands still.
++			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Comma, CtrlPressed: false, AltPressed: false, ShiftPressed: false }
++				when _units.Count > 0 && Typing?.Invoke() != true:
++				ChangeUnits(selection => selection.RemoveWhere(unit => !unit.IsMoving));
++				GetViewport().SetInputAsHandled();
++				break;
+ 			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Escape }
+ 				when _selection.Count > 0 || _units.Count > 0:
+ 				// Ours: with several units selected Escape lets go only the top one of their list; else all goes, as the
+-- 
+2.43.0
+
