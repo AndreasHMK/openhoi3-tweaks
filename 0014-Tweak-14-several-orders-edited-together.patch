@@ -1,0 +1,201 @@
+From 871b5ff48d037d37cd489b93ba2e8651e5a23ee2 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 21:20:01 +0100
+Subject: [PATCH] Tweak 14: several missions are edited in one window
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ lib/OpenHOI3.Sim/Missions/CAirArea.cs | 22 ++++++++++++++-
+ src/CSession.cs                       |  8 +++---
+ src/Screens/CAirOrdersControls.cs     |  5 +++-
+ src/Screens/COrdersWindow.cs          | 39 ++++++++++++++++++++-------
+ 4 files changed, 58 insertions(+), 16 deletions(-)
+
+diff --git a/lib/OpenHOI3.Sim/Missions/CAirArea.cs b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+index 131882df..39d56ba3 100644
+--- a/lib/OpenHOI3.Sim/Missions/CAirArea.cs
++++ b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+@@ -63,6 +63,9 @@ public sealed class CAirArea
+ 	/// <summary>The mission's provinces, in the order they were found.</summary>
+ 	public IReadOnlyList<int> Provinces => _provinces;
+ 
++	/// <summary>Ours: the other units a shared list is for: a province any of them may fly over stays on it.</summary>
++	public IReadOnlyList<CUnit> Others { get; set; } = Array.Empty<CUnit>();
++
+ 	/// <summary>A shape button: the list is made again for the shape, with no second target.</summary>
+ 	public void SetShape(EAirAreaShape shape)
+ 	{
+@@ -175,13 +178,30 @@ public sealed class CAirArea
+ 	public void Add(int province)
+ 	{
+ 		if (province > 0 && province < _state.Provinces.Count && !_provinces.Contains(province)
+-			&& CAirMissions.MayList(_state, _unit, Order, _state.Province(province)))
++			&& MayAnyList(province))
+ 		{
+ 			_provinces.Add(province);
+ 		}
+ 	}
+ 
+ 	/// <summary>Shift with a right click for a region: every province of the province's first region, or itself.</summary>
++	private bool MayAnyList(int province)
++	{
++		CProvince listed = _state.Province(province);
++		if (CAirMissions.MayList(_state, _unit, Order, listed))
++		{
++			return true;
++		}
++		foreach (CUnit other in Others)
++		{
++			if (CAirMissions.MayList(_state, other, Order, listed))
++			{
++				return true;
++			}
++		}
++		return false;
++	}
++
+ 	/// <summary>The list replaced by these provinces, each only where the order may list it.</summary>
+ 	public void Load(IEnumerable<int> provinces)
+ 	{
+diff --git a/src/CSession.cs b/src/CSession.cs
+index ef11175e..93f75725 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -1000,7 +1000,7 @@ public partial class CSession : Node
+ 		_unitPanel.UnitChosen += ChooseUnit;
+ 		_unitPanel.ProvinceWanted += province => _mapView.CentreOn(province);
+ 		_unitPanel.Ordered += () => _ordered = true;
+-		_unitPanel.EditOrdersWanted += unit => _orders?.OpenEdit(unit);
++		_unitPanel.EditOrdersWanted += unit => _orders?.OpenEdit(new[] { unit });
+ 		_unitPanel.SelectionChanging += change => _mapView.ChangeUnits(change);
+ 		// The theatre editor: the button opens and closes it on the map, and what it paints goes to the theatre as a command
+ 		// (attaching.md, section 7).
+@@ -3080,12 +3080,12 @@ public partial class CSession : Node
+ 		}
+ 	}
+ 
+-	/// <summary>Ours: J brings the orders window up on the mission of the one unit selected.</summary>
++	/// <summary>Ours: J brings the orders window up on the missions of the selected fleets or air units.</summary>
+ 	private void EditSelectedOrders()
+ 	{
+-		if (_orders is { IsOpen: false } && _mapView.Units.Units.Count == 1)
++		if (_orders is { IsOpen: false })
+ 		{
+-			_orders.OpenEdit(_mapView.Units.Units.First());
++			_orders.OpenEdit(_mapView.Units.Units.ToList());
+ 		}
+ 	}
+ 
+diff --git a/src/Screens/CAirOrdersControls.cs b/src/Screens/CAirOrdersControls.cs
+index 344bdcfa..8e32bf1c 100644
+--- a/src/Screens/CAirOrdersControls.cs
++++ b/src/Screens/CAirOrdersControls.cs
+@@ -146,6 +146,9 @@ public sealed class CAirOrdersControls
+ 	/// <summary>The provinces being given, for the order ticked; null with nothing ticked.</summary>
+ 	public CAirArea? Area { get; private set; }
+ 
++	/// <summary>Ours: the other units of a shared edit.</summary>
++	public IReadOnlyList<CUnit> Others { get; set; } = Array.Empty<CUnit>();
++
+ 	/// <summary>0 by day, 1 by night, 2 both.</summary>
+ 	public int Time { get; private set; } = CMission.DayAndNight;
+ 
+@@ -210,7 +213,7 @@ public sealed class CAirOrdersControls
+ 			Changed?.Invoke();
+ 			return;
+ 		}
+-		Area = new CAirArea(_state, _player, _unit, order, _province, Shape);
++		Area = new CAirArea(_state, _player, _unit, order, _province, Shape) { Others = Others };
+ 		Area.SetShape(Shape);
+ 		Area.SetAngle(CAirOrdersText.TurnAt(_takenAngle));
+ 		Area.SetWidth(CAirOrdersText.TurnAt(_takenWidth));
+diff --git a/src/Screens/COrdersWindow.cs b/src/Screens/COrdersWindow.cs
+index b730a446..eed518cc 100644
+--- a/src/Screens/COrdersWindow.cs
++++ b/src/Screens/COrdersWindow.cs
+@@ -131,15 +131,21 @@ public partial class COrdersWindow : Control
+ 		return Show(unit, province);
+ 	}
+ 
+-	/// <summary>The window brought up on the mission a unit already has, to change it.</summary>
+-	public bool OpenEdit(CUnit unit)
++	/// <summary>
++	/// The window brought up on the missions units already have, to change them: those of the units given that have
++	/// one, and are of the same kind as the first that has.
++	/// </summary>
++	public bool OpenEdit(IReadOnlyList<CUnit> units)
+ 	{
+ 		Close();
+-		if (unit.Owner != _player.Tag || unit.IsRemoved || !CEditOrderCommand.MayEdit(unit))
++		List<CUnit> edited = units
++			.Where(each => each.Owner == _player.Tag && !each.IsRemoved && CEditOrderCommand.MayEdit(each)).ToList();
++		if (edited.Count == 0)
+ 		{
+ 			return false;
+ 		}
+-		_editing = new List<CUnit> { unit };
++		CUnit unit = edited[0];
++		_editing = edited.Where(each => each.Kind == unit.Kind).ToList();
+ 		_stanceTouched = _priorityTouched = _orderTouched = false;
+ 		if (Show(unit, unit.OrderProvince > 0 ? unit.OrderProvince : unit.Location))
+ 		{
+@@ -210,8 +216,11 @@ public partial class COrdersWindow : Control
+ 			_air.Changed += AirChanged;
+ 			if (_editing is not null)
+ 			{
+-				_air.Load(unit.Mission.Provinces.ToList(), unit.Mission.Time, unit.Mission.StartHour, unit.Mission.EndHour);
+-				BuildRows(unit.Order);
++				// All their areas together; the other figures are the first unit's until changed.
++				_air.Others = _editing.Skip(1).ToList();
++				_air.Load(_editing.SelectMany(each => each.Mission.Provinces).Distinct().ToList(), unit.Mission.Time,
++					unit.Mission.StartHour, unit.Mission.EndHour);
++				BuildRows(SharedOrder());
+ 			}
+ 			else
+ 			{
+@@ -230,7 +239,7 @@ public partial class COrdersWindow : Control
+ 		}
+ 		else
+ 		{
+-			BuildRows(_editing is null ? EUnitOrder.None : unit.Order);
++			BuildRows(_editing is null ? EUnitOrder.None : SharedOrder());
+ 		}
+ 		ShowFigures();
+ 		Toggled?.Invoke();
+@@ -438,7 +447,14 @@ public partial class COrdersWindow : Control
+ 	/// <summary>Whether a row may be ticked: one that may be given, or while editing the mission the unit has already.</summary>
+ 	private bool MayTick(int row)
+ 	{
+-		return _rows[row].MayGive || (_editing is not null && _rows[row].Order == _unit!.Order);
++		return _rows[row].MayGive || (_editing is not null && _editing.Any(unit => unit.Order == _rows[row].Order));
++	}
++
++	/// <summary>The mission every edited unit has, or none where they differ: then no row is ticked and each keeps its own.</summary>
++	private EUnitOrder SharedOrder()
++	{
++		EUnitOrder first = _editing![0].Order;
++		return _editing.All(unit => unit.Order == first) ? first : EUnitOrder.None;
+ 	}
+ 
+ 	private void StepStance(int by)
+@@ -512,11 +528,14 @@ public partial class COrdersWindow : Control
+ 	{
+ 		if (_stanceValue is not null)
+ 		{
+-			_stanceValue.Text = _context.Localisation.Localise(COrdersText.StanceKey(_stance));
++			bool mixed = !_stanceTouched && _editing?.Any(unit => unit.Mission.Stance != _stance) == true;
++			_stanceValue.Text = mixed ? "Mixed" : _context.Localisation.Localise(COrdersText.StanceKey(_stance));
+ 		}
+ 		if (_priorityValue is not null)
+ 		{
+-			_priorityValue.Text = _priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
++			// An air mission's priority is never sent, so there is nothing to call mixed.
++			bool mixed = _air is null && !_priorityTouched && _editing?.Any(unit => unit.Mission.Priority != _priority) == true;
++			_priorityValue.Text = mixed ? "-" : _priority.ToString(System.Globalization.CultureInfo.InvariantCulture);
+ 		}
+ 	}
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,413 @@
+From ec3077fdba726a75d932e87a41cab39319e06a19 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 21:17:38 +0100
+Subject: [PATCH] Tweak 12: the mission area is drawn with the right button
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ lib/OpenHOI3.Sim/Missions/CAirArea.cs  |  37 ++++++
+ lib/OpenHOI3.Sim/Missions/CAreaFill.cs | 172 +++++++++++++++++++++++++
+ src/CSession.cs                        |   1 +
+ src/Map/CMapView.cs                    |  75 +++++++++++
+ src/Screens/CAirOrdersControls.cs      |  13 +-
+ src/Screens/COrdersWindow.cs           |   6 +
+ 6 files changed, 303 insertions(+), 1 deletion(-)
+ create mode 100644 lib/OpenHOI3.Sim/Missions/CAreaFill.cs
+
+diff --git a/lib/OpenHOI3.Sim/Missions/CAirArea.cs b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+index 810384fb..131882df 100644
+--- a/lib/OpenHOI3.Sim/Missions/CAirArea.cs
++++ b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+@@ -192,6 +192,43 @@ public sealed class CAirArea
+ 		}
+ 	}
+ 
++	/// <summary>
++	/// A stroke of the right button: every province it passes is added, or with erasing taken out. Let go, an added
++	/// stroke that nearly meets its start is closed, and what the list then shuts in beside it is added too.
++	/// </summary>
++	public void Paint(IReadOnlyList<int> stroke, bool erase, bool finished)
++	{
++		List<int> line = CAreaFill.Line(_state, stroke, finished && !erase);
++		if (erase)
++		{
++			foreach (int id in line)
++			{
++				_provinces.Remove(id);
++			}
++			return;
++		}
++		foreach (int id in line)
++		{
++			Add(id);
++		}
++		if (finished && line.Count > 1)
++		{
++			foreach (int id in CAreaFill.Inside(_state, _provinces, line))
++			{
++				Add(id);
++			}
++		}
++	}
++
++	/// <summary>Shift and a click: a listed province is taken out, another added where the order may list it.</summary>
++	public void Toggle(int province)
++	{
++		if (!_provinces.Remove(province))
++		{
++			Add(province);
++		}
++	}
++
+ 	public void AddRegionOf(int province)
+ 	{
+ 		if (FirstRegion(province) is { } region)
+diff --git a/lib/OpenHOI3.Sim/Missions/CAreaFill.cs b/lib/OpenHOI3.Sim/Missions/CAreaFill.cs
+new file mode 100644
+index 00000000..55a8a316
+--- /dev/null
++++ b/lib/OpenHOI3.Sim/Missions/CAreaFill.cs
+@@ -0,0 +1,172 @@
++using System;
++using System.Collections.Generic;
++using OpenHOI3.Sim.Provinces;
++
++namespace OpenHOI3.Sim.Missions;
++
++/// <summary>Ours: what a stroke drawn over the map with the right button comes to, province by province.</summary>
++public static class CAreaFill
++{
++	/// <summary>A stroke ending with no more than this many provinces between its ends and its start is closed.</summary>
++	public const int ClosingGap = 2;
++
++	/// <summary>A stroke shorter than this is a line, never a shape to close.</summary>
++	private const int LeastToClose = 6;
++
++	/// <summary>Steps bridged between two provinces the pointer passed too quickly to touch all between.</summary>
++	private const int Bridge = 4;
++
++	/// <summary>A region larger than this is never taken for the inside of a drawing.</summary>
++	private const int MostInside = 3000;
++
++	/// <summary>The stroke with each province joined to the next, and its ends joined where they nearly meet.</summary>
++	public static List<int> Line(CGameState state, IReadOnlyList<int> stroke, bool close)
++	{
++		var line = new List<int>();
++		foreach (int id in stroke)
++		{
++			if (id <= 0 || id >= state.Provinces.Count)
++			{
++				continue;
++			}
++			if (line.Count > 0)
++			{
++				if (line[^1] == id)
++				{
++					continue;
++				}
++				line.AddRange(Between(state, line[^1], id, Bridge));
++			}
++			line.Add(id);
++		}
++		if (close && line.Count >= LeastToClose && line[0] != line[^1])
++		{
++			line.AddRange(Between(state, line[^1], line[0], ClosingGap + 1));
++		}
++		return line;
++	}
++
++	/// <summary>The provinces strictly between two along a shortest way of at most so many steps; none where there is no such way.</summary>
++	private static List<int> Between(CGameState state, int from, int to, int steps)
++	{
++		var back = new Dictionary<int, int> { [from] = 0 };
++		var edge = new List<int> { from };
++		for (int step = 0; step < steps && !back.ContainsKey(to); step++)
++		{
++			var next = new List<int>();
++			foreach (int id in edge)
++			{
++				foreach (CProvinceEdge side in state.Province(id).Edges)
++				{
++					if (back.TryAdd(side.To, id))
++					{
++						next.Add(side.To);
++					}
++				}
++			}
++			edge = next;
++		}
++		var between = new List<int>();
++		if (!back.ContainsKey(to))
++		{
++			return between;
++		}
++		for (int at = back[to]; at != 0 && at != from; at = back[at])
++		{
++			between.Add(at);
++		}
++		between.Reverse();
++		return between;
++	}
++
++	/// <summary>
++	/// The provinces the barrier shuts in, of the regions that touch the stroke just drawn: those from which no way
++	/// leads out past the barrier's own bounds without crossing it.
++	/// </summary>
++	public static List<int> Inside(CGameState state, IReadOnlyCollection<int> barrier, IReadOnlyList<int> stroke)
++	{
++		var wall = new HashSet<int>(barrier);
++		wall.UnionWith(stroke);
++		var inside = new List<int>();
++		if (stroke.Count == 0)
++		{
++			return inside;
++		}
++		CProvince anchor = state.Province(stroke[0]);
++		long left = 0, right = 0, low = long.MaxValue, high = long.MinValue;
++		foreach (int id in wall)
++		{
++			CProvince province = state.Province(id);
++			long across = Across(state, anchor, province);
++			left = Math.Min(left, across);
++			right = Math.Max(right, across);
++			low = Math.Min(low, (long)province.CentreY);
++			high = Math.Max(high, (long)province.CentreY);
++		}
++		var seen = new HashSet<int>(wall);
++		var open = new HashSet<int>();
++		foreach (int drawn in stroke)
++		{
++			foreach (CProvinceEdge side in state.Province(drawn).Edges)
++			{
++				if (side.To <= 0 || !seen.Add(side.To))
++				{
++					continue;
++				}
++				var region = new List<int> { side.To };
++				bool leaks = false;
++				for (int at = 0; at < region.Count && !leaks; at++)
++				{
++					CProvince province = state.Province(region[at]);
++					long across = Across(state, anchor, province);
++					long up = (long)province.CentreY;
++					if (across < left || across > right || up < low || up > high || region.Count > MostInside)
++					{
++						leaks = true;
++						break;
++					}
++					foreach (CProvinceEdge next in province.Edges)
++					{
++						if (next.To <= 0 || wall.Contains(next.To))
++						{
++							continue;
++						}
++						if (open.Contains(next.To))
++						{
++							leaks = true;
++							break;
++						}
++						if (seen.Add(next.To))
++						{
++							region.Add(next.To);
++						}
++					}
++				}
++				if (leaks)
++				{
++					open.UnionWith(region);
++				}
++				else
++				{
++					inside.AddRange(region);
++				}
++			}
++		}
++		return inside;
++	}
++
++	private static long Across(CGameState state, CProvince anchor, CProvince province)
++	{
++		long across = (long)province.CentreX - (long)anchor.CentreX;
++		int width = state.MapWidth;
++		if (width > 0 && across > width / 2)
++		{
++			across -= width;
++		}
++		else if (width > 0 && across < -width / 2)
++		{
++			across += width;
++		}
++		return across;
++	}
++}
+diff --git a/src/CSession.cs b/src/CSession.cs
+index aff09235..8a3dce72 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -1025,6 +1025,7 @@ public partial class CSession : Node
+ 			_orders.Ordered += () => _ordered = true;
+ 			_orders.Toggled += () => ShowProvince(_shownProvince);
+ 			_orders.AreaShown += colours => _mapView.ShowAirArea(colours);
++			_mapView.AreaPainted += (stroke, erase, finished) => _orders.MapPaint(stroke, erase, finished);
+ 
+ 			// The window two selected units reorganise their brigades in (reorganise.md).
+ 			var reorganise = new CReorgWindow();
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index fc9a0825..4e513828 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -177,6 +177,48 @@ public partial class CMapView : Node2D
+ 
+ 	/// <summary>Where on the screen the right button went down, while it is held.</summary>
+ 	private Vector2? _rightPress;
++	/// <summary>Ours: the provinces a held right button has passed while an air mission's area is up, once it is a drag.</summary>
++	private List<int>? _stroke;
++	private bool _strokeErases;
++	private Vector2 _strokeAt;
++
++	/// <summary>Ours: the stroke so far, whether it erases, and whether the button has been let go.</summary>
++	public event Action<IReadOnlyList<int>, bool, bool>? AreaPainted;
++
++	private void ExtendStroke(Vector2 to)
++	{
++		if (_stroke is not { } stroke)
++		{
++			return;
++		}
++		// Every few pixels of the way since the last event, so a quick hand misses no province.
++		int samples = Math.Max(1, (int)Math.Ceiling((to - _strokeAt).Length() / 4f));
++		bool grew = false;
++		for (int sample = 1; sample <= samples; sample++)
++		{
++			int province = ProvinceAtScreen(_strokeAt.Lerp(to, sample / (float)samples));
++			if (province > 0 && (stroke.Count == 0 || stroke[^1] != province))
++			{
++				stroke.Add(province);
++				grew = true;
++			}
++		}
++		_strokeAt = to;
++		if (grew)
++		{
++			AreaPainted?.Invoke(stroke, _strokeErases, false);
++		}
++	}
++
++	private void EndStroke()
++	{
++		if (_stroke is { } stroke)
++		{
++			_stroke = null;
++			_rightPress = null;
++			AreaPainted?.Invoke(stroke, _strokeErases, true);
++		}
++	}
+ 	private int _hovered;
+ 	private int _selected;
+ 	// A game starts in the terrain mode, as the original's does (minimap.md, section 3).
+@@ -492,6 +534,10 @@ public partial class CMapView : Node2D
+ 	{
+ 		bool opening = _airArea is null && colours is not null;
+ 		bool closing = _airArea is not null && colours is null;
++		if (closing)
++		{
++			_stroke = null;
++		}
+ 		_airArea = colours;
+ 		if (opening)
+ 		{
+@@ -2023,6 +2069,12 @@ public partial class CMapView : Node2D
+ 				if (button.Pressed)
+ 				{
+ 					_rightPress = button.Position;
++					_strokeErases = button.ShiftPressed;
++				}
++				else if (_stroke is not null)
++				{
++					ExtendStroke(button.Position);
++					EndStroke();
+ 				}
+ 				else if (_rightPress is { } down && (button.Position - down).Length() <= ClickSlack && _units.Count > 0
+ 					&& _places is null && !LooksOn && ProvinceAtScreen(button.Position) is int target && target > 0)
+@@ -2068,6 +2120,29 @@ public partial class CMapView : Node2D
+ 					Click(release);
+ 				}
+ 				break;
++			// Ours: with an air mission's area up, the right button dragged draws it.
++			case InputEventMouseMotion motion when _airArea is not null && (_stroke is not null
++				|| (_rightPress is { } began && (motion.Position - began).Length() > ClickSlack)):
++				UpdateHover(motion.Position);
++				if ((motion.ButtonMask & MouseButtonMask.Right) == 0)
++				{
++					// Let go over a window, where the map never heard of it.
++					EndStroke();
++					_rightPress = null;
++					break;
++				}
++				if (_stroke is null)
++				{
++					_stroke = new List<int>();
++					_strokeAt = _rightPress!.Value;
++					int first = ProvinceAtScreen(_strokeAt);
++					if (first > 0)
++					{
++						_stroke.Add(first);
++					}
++				}
++				ExtendStroke(motion.Position);
++				break;
+ 			case InputEventMouseMotion motion when _press is { } start && !_dragging:
+ 				UpdateHover(motion.Position);
+ 				Vector2 here = ScreenToMap(motion.Position);
+diff --git a/src/Screens/CAirOrdersControls.cs b/src/Screens/CAirOrdersControls.cs
+index 559b838e..492d21e7 100644
+--- a/src/Screens/CAirOrdersControls.cs
++++ b/src/Screens/CAirOrdersControls.cs
+@@ -232,7 +232,7 @@ public sealed class CAirOrdersControls
+ 				Area.SetSecondTarget(province, shift);
+ 				break;
+ 			case EAirAreaShape.Point when shift:
+-				Area.Add(province);
++				Area.Toggle(province);
+ 				break;
+ 			case EAirAreaShape.Region when shift:
+ 				Area.AddRegionOf(province);
+@@ -249,6 +249,17 @@ public sealed class CAirOrdersControls
+ 	/// Writes the hint under the sliders where nothing can be accepted. Where something can,
+ 	/// the line is left as it was - so it reads empty until the first time it cannot.
+ 	/// </summary>
++	public void Paint(IReadOnlyList<int> stroke, bool erase, bool finished)
++	{
++		if (Area is null)
++		{
++			return;
++		}
++		Area.Paint(stroke, erase, finished);
++		Choose();
++		Changed?.Invoke();
++	}
++
+ 	public void ShowAccept(bool mayAccept)
+ 	{
+ 		if (!mayAccept && _secondTarget is not null)
+diff --git a/src/Screens/COrdersWindow.cs b/src/Screens/COrdersWindow.cs
+index 5af9f4f7..f6df02e8 100644
+--- a/src/Screens/COrdersWindow.cs
++++ b/src/Screens/COrdersWindow.cs
+@@ -302,6 +302,12 @@ public partial class COrdersWindow : Control
+ 		}
+ 	}
+ 
++	/// <summary>A stroke drawn over the map with the right button while the air window is up.</summary>
++	public void MapPaint(IReadOnlyList<int> stroke, bool erase, bool finished)
++	{
++		_air?.Paint(stroke, erase, finished);
++	}
++
+ 	private CTooltip Tooltip(string element)
+ 	{
+ 		if (_unit is not { } unit)
+-- 
+2.43.0
+

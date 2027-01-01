@@ -1,0 +1,668 @@
+From 5e8998139c487fe2581e236e27fc5e68177cceb5 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 21:18:57 +0100
+Subject: [PATCH] Tweak 13: a fleet's or an air unit's mission can be edited
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ .../Commands/CEditOrderCommand.cs             | 116 ++++++++++++
+ src/CSession.cs                               |  11 ++
+ src/Map/CMapView.cs                           |   9 +
+ src/Screens/CAirOrdersControls.cs             |  56 +++++-
+ src/Screens/CDateWidget.cs                    |   7 +
+ src/Screens/COrdersWindow.cs                  | 174 ++++++++++++++++--
+ src/Screens/CUnitOrdersEntry.cs               |  15 ++
+ src/Screens/CUnitPanel.cs                     |   7 +
+ 8 files changed, 381 insertions(+), 14 deletions(-)
+ create mode 100644 lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
+
+diff --git a/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs b/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
+new file mode 100644
+index 00000000..a8378ad5
+--- /dev/null
++++ b/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
+@@ -0,0 +1,116 @@
++using System.Collections.Generic;
++using System.Linq;
++using OpenHOI3.Sim.Countries;
++using OpenHOI3.Sim.Missions;
++using OpenHOI3.Sim.Units;
++
++namespace OpenHOI3.Sim.Commands;
++
++/// <summary>
++/// Ours: a fleet's or an air unit's mission changed where it is. Giving the order again would start the mission over and
++/// send the unit back to its base; this changes only what it is told to. A figure of -1, or no list, leaves that as it was.
++/// </summary>
++public sealed class CEditOrderCommand : CCommand
++{
++	private readonly CCountryTag _country;
++	private readonly int _unit;
++	private readonly int _stance;
++	private readonly int _priority;
++	private readonly int[]? _provinces;
++	private readonly int _time;
++	private readonly long _startHour;
++	private readonly long _endHour;
++
++	public CEditOrderCommand(CCountryTag country, int unit, int stance = -1, int priority = -1,
++		IReadOnlyList<int>? provinces = null, int time = -1, long startHour = -1, long endHour = -1)
++	{
++		_country = country;
++		_unit = unit;
++		_stance = stance;
++		_priority = priority;
++		_provinces = provinces?.ToArray();
++		_time = time;
++		_startHour = startHour;
++		_endHour = endHour;
++	}
++
++	public override string ToString() => $"edit of unit {_unit}'s order";
++
++	/// <summary>Whether a unit has a mission that can be changed where it is.</summary>
++	public static bool MayEdit(CUnit unit)
++	{
++		if (unit.Kind is not (EUnitKind.Air or EUnitKind.Navy))
++		{
++			return false;
++		}
++		return unit.Order is EUnitOrder.AirSupply or EUnitOrder.AirReserve
++			|| CAirMissions.IsAirMission(unit.Order)
++			|| CBombingOrders.IsBombingMission(unit.Order)
++			|| CMissions.IsMission(unit.Order);
++	}
++
++	/// <summary>Whether a mission flies over a list of provinces.</summary>
++	public static bool HasArea(EUnitOrder order)
++	{
++		return order == EUnitOrder.AirSupply || CAirMissions.IsAirMission(order)
++			|| CBombingOrders.IsBombingMission(order);
++	}
++
++	public override bool MayExecute(CGameState state)
++	{
++		return Find(state) is { } unit && MayEdit(unit) && _stance <= CMission.Passive;
++	}
++
++	public override void Execute(CGameState state)
++	{
++		CUnit unit = Find(state)!;
++		CMission mission = unit.Mission;
++		if (_stance >= 0)
++		{
++			mission.Stance = _stance;
++			mission.Stop = CAirMissions.OrganisationLimit(state, _stance);
++		}
++		if (_priority >= 0)
++		{
++			mission.Priority = _priority;
++		}
++		if (_time >= 0)
++		{
++			mission.Time = _time;
++		}
++		if (_startHour >= 0)
++		{
++			mission.StartHour = _startHour;
++		}
++		if (_endHour >= 0)
++		{
++			mission.EndHour = _endHour;
++		}
++		if (_provinces is null || !HasArea(unit.Order))
++		{
++			return;
++		}
++		var old = new List<int>(mission.Provinces);
++		CAirMissions.SetProvinces(state, unit, _provinces);
++		// A list of which this unit may fly over nothing leaves it where it was.
++		if (mission.Provinces.Count == 0)
++		{
++			mission.Provinces.AddRange(old);
++			return;
++		}
++		if (unit.Order == EUnitOrder.AirIntercept)
++		{
++			CAirIntercept.BuildWatch(state, unit);
++		}
++		// A target no longer in the list is picked again.
++		if (mission.Destination != 0 && !mission.Provinces.Contains(mission.Destination))
++		{
++			mission.Destination = 0;
++		}
++	}
++
++	private CUnit? Find(CGameState state)
++	{
++		return state.Country(_country)?.AllUnits().FirstOrDefault(unit => unit.Id == _unit);
++	}
++}
+diff --git a/src/CSession.cs b/src/CSession.cs
+index 8a3dce72..ef11175e 100644
+--- a/src/CSession.cs
++++ b/src/CSession.cs
+@@ -1000,6 +1000,7 @@ public partial class CSession : Node
+ 		_unitPanel.UnitChosen += ChooseUnit;
+ 		_unitPanel.ProvinceWanted += province => _mapView.CentreOn(province);
+ 		_unitPanel.Ordered += () => _ordered = true;
++		_unitPanel.EditOrdersWanted += unit => _orders?.OpenEdit(unit);
+ 		_unitPanel.SelectionChanging += change => _mapView.ChangeUnits(change);
+ 		// The theatre editor: the button opens and closes it on the map, and what it paints goes to the theatre as a command
+ 		// (attaching.md, section 7).
+@@ -1026,6 +1027,7 @@ public partial class CSession : Node
+ 			_orders.Toggled += () => ShowProvince(_shownProvince);
+ 			_orders.AreaShown += colours => _mapView.ShowAirArea(colours);
+ 			_mapView.AreaPainted += (stroke, erase, finished) => _orders.MapPaint(stroke, erase, finished);
++			_mapView.EditOrdersWanted += EditSelectedOrders;
+ 
+ 			// The window two selected units reorganise their brigades in (reorganise.md).
+ 			var reorganise = new CReorgWindow();
+@@ -3078,6 +3080,15 @@ public partial class CSession : Node
+ 		}
+ 	}
+ 
++	/// <summary>Ours: J brings the orders window up on the mission of the one unit selected.</summary>
++	private void EditSelectedOrders()
++	{
++		if (_orders is { IsOpen: false } && _mapView.Units.Units.Count == 1)
++		{
++			_orders.OpenEdit(_mapView.Units.Units.First());
++		}
++	}
++
+ 	/// <summary>
+ 	/// The orders window brought up for a unit - nothing where the click has brought it up already for a unit before
+ 	/// this one, as the original's <c>CInGameIdler::OpenOrdersView</c> does nothing where a window of that kind is up
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index 4e513828..1259c883 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -182,6 +182,9 @@ public partial class CMapView : Node2D
+ 	private bool _strokeErases;
+ 	private Vector2 _strokeAt;
+ 
++	/// <summary>Ours: J was pressed with units selected.</summary>
++	public event Action? EditOrdersWanted;
++
+ 	/// <summary>Ours: the stroke so far, whether it erases, and whether the button has been let go.</summary>
+ 	public event Action<IReadOnlyList<int>, bool, bool>? AreaPainted;
+ 
+@@ -2179,6 +2182,12 @@ public partial class CMapView : Node2D
+ 				GroupKey(group, key.CtrlPressed);
+ 				GetViewport().SetInputAsHandled();
+ 				break;
++			// Ours: J changes the mission of the selected fleet or air unit.
++			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.J, CtrlPressed: false, AltPressed: false, ShiftPressed: false, MetaPressed: false }
++				when _units.Count > 0 && Typing?.Invoke() != true:
++				EditOrdersWanted?.Invoke();
++				GetViewport().SetInputAsHandled();
++				break;
+ 			// The period key lets go of every selected unit that is moving.
+ 			case InputEventKey { Pressed: true, Echo: false, Keycode: Key.Period, CtrlPressed: false, AltPressed: false, ShiftPressed: false }
+ 				when _units.Count > 0 && Typing?.Invoke() != true:
+diff --git a/src/Screens/CAirOrdersControls.cs b/src/Screens/CAirOrdersControls.cs
+index 492d21e7..344bdcfa 100644
+--- a/src/Screens/CAirOrdersControls.cs
++++ b/src/Screens/CAirOrdersControls.cs
+@@ -109,7 +109,11 @@ public sealed class CAirOrdersControls
+ 		_continuous = Box(CAirOrdersText.ContinuousBox, true);
+ 		if (_continuous is not null)
+ 		{
+-			_continuous.Pressed += SwitchDates;
++			_continuous.Pressed += () =>
++			{
++				DatesTouched = true;
++				SwitchDates();
++			};
+ 		}
+ 		// Its hint is wider than its 172 and broken onto lines down past its 18, as the original's font breaks every box.
+ 		_secondTarget = window.FindTextBox(CAirOrdersText.SecondTargetText);
+@@ -120,7 +124,15 @@ public sealed class CAirOrdersControls
+ 		_end = CDateWidget.Create(context, state, window, CAirOrdersText.EndPlace, CAirOrdersText.AddMonths(now, 1));
+ 		if (_start is not null)
+ 		{
+-			_start.Changed += ShowDayTime;
++			_start.Changed += () =>
++			{
++				DatesTouched = true;
++				ShowDayTime();
++			};
++		}
++		if (_end is not null)
++		{
++			_end.Changed += () => DatesTouched = true;
+ 		}
+ 		SwitchDates();
+ 		ShowShape();
+@@ -137,6 +149,44 @@ public sealed class CAirOrdersControls
+ 	/// <summary>0 by day, 1 by night, 2 both.</summary>
+ 	public int Time { get; private set; } = CMission.DayAndNight;
+ 
++	/// <summary>What the player has changed since the window came up: what an edit sends.</summary>
++	public bool AreaTouched { get; private set; }
++
++	public bool TimeTouched { get; private set; }
++
++	public bool DatesTouched { get; private set; }
++
++	/// <summary>The window filled with an order already given.</summary>
++	public void Load(IReadOnlyList<int> provinces, int time, long startHour, long endHour)
++	{
++		_chosen = provinces.Count > 0 ? new List<int>(provinces) : null;
++		Time = time;
++		if (_day is not null)
++		{
++			_day.Checked = time == CMission.ByDay;
++		}
++		if (_night is not null)
++		{
++			_night.Checked = time == CMission.ByNight;
++		}
++		if (_both is not null)
++		{
++			_both.Checked = time == CMission.DayAndNight;
++		}
++		bool continuous = endHour >= CAirOrdersText.ContinuousEnd(_state);
++		if (_continuous is not null)
++		{
++			_continuous.Checked = continuous;
++		}
++		_start?.SetHour(startHour);
++		if (!continuous)
++		{
++			_end?.SetHour(endHour);
++		}
++		SwitchDates();
++		ShowDayTime();
++	}
++
+ 	/// <summary>The hour the mission may first fly.</summary>
+ 	public long StartHour => _start?.Hour ?? _state.TotalHours;
+ 
+@@ -194,6 +244,7 @@ public sealed class CAirOrdersControls
+ 		if (Area is not null)
+ 		{
+ 			_chosen = new List<int>(Area.Provinces);
++			AreaTouched = true;
+ 		}
+ 	}
+ 
+@@ -322,6 +373,7 @@ public sealed class CAirOrdersControls
+ 	{
+ 		var ticked = new CTimeBoxes(_day?.Checked ?? false, _night?.Checked ?? false, _both?.Checked ?? false);
+ 		Time = CAirOrdersText.ChooseTime(Time, ticked, out CTimeBoxes shown);
++		TimeTouched = true;
+ 		if (_day is not null)
+ 		{
+ 			_day.Checked = shown.Day;
+diff --git a/src/Screens/CDateWidget.cs b/src/Screens/CDateWidget.cs
+index ad386917..186372db 100644
+--- a/src/Screens/CDateWidget.cs
++++ b/src/Screens/CDateWidget.cs
+@@ -64,6 +64,13 @@ public sealed class CDateWidget
+ 	public event Action? Changed;
+ 
+ 	/// <summary>Moves the date on to an hour where it is earlier, as the window does a paradrop's start.</summary>
++	/// <summary>The date shown, set without it counting as the player's change.</summary>
++	public void SetHour(long hour)
++	{
++		Hour = hour;
++		Show();
++	}
++
+ 	public void HoldAtLeast(long hour)
+ 	{
+ 		if (Hour < hour)
+diff --git a/src/Screens/COrdersWindow.cs b/src/Screens/COrdersWindow.cs
+index f6df02e8..b730a446 100644
+--- a/src/Screens/COrdersWindow.cs
++++ b/src/Screens/COrdersWindow.cs
+@@ -48,6 +48,11 @@ public partial class COrdersWindow : Control
+ 	private int _ticked = -1;
+ 	private int _stance;
+ 	private int _priority;
++	/// <summary>Ours: the units whose missions the window is changing, or none where it is giving an order.</summary>
++	private List<CUnit>? _editing;
++	private bool _stanceTouched;
++	private bool _priorityTouched;
++	private bool _orderTouched;
+ 
+ 	/// <summary>Raised when an order has been given.</summary>
+ 	public event Action? Ordered;
+@@ -88,6 +93,10 @@ public partial class COrdersWindow : Control
+ 	/// </summary>
+ 	private List<CUnit> Units()
+ 	{
++		if (_editing is not null)
++		{
++			return _editing.Where(unit => !unit.IsRemoved).ToList();
++		}
+ 		var units = new List<CUnit> { _unit! };
+ 		IReadOnlyList<CUnit> selected = Selection?.Invoke() ?? Array.Empty<CUnit>();
+ 		if (!selected.Contains(_unit!))
+@@ -119,6 +128,29 @@ public partial class COrdersWindow : Control
+ 	public bool Open(CUnit unit, int province)
+ 	{
+ 		Close();
++		return Show(unit, province);
++	}
++
++	/// <summary>The window brought up on the mission a unit already has, to change it.</summary>
++	public bool OpenEdit(CUnit unit)
++	{
++		Close();
++		if (unit.Owner != _player.Tag || unit.IsRemoved || !CEditOrderCommand.MayEdit(unit))
++		{
++			return false;
++		}
++		_editing = new List<CUnit> { unit };
++		_stanceTouched = _priorityTouched = _orderTouched = false;
++		if (Show(unit, unit.OrderProvince > 0 ? unit.OrderProvince : unit.Location))
++		{
++			return true;
++		}
++		_editing = null;
++		return false;
++	}
++
++	private bool Show(CUnit unit, int province)
++	{
+ 		string name = COrdersText.WindowFor(unit);
+ 		CGameState state = _simulation.State;
+ 		if (name.Length == 0 || province <= 0 || province >= state.Provinces.Count
+@@ -134,6 +166,11 @@ public partial class COrdersWindow : Control
+ 		// The land window has no stance of its own: its orders go out defensive (landorders.md, section 3).
+ 		_stance = isAir ? AirMemory.Stance : _isLand ? CMission.Defensive : COrdersText.Aggressive;
+ 		_priority = isAir ? AirMemory.Priority : 0;
++		if (_editing is not null)
++		{
++			_stance = unit.Mission.Stance;
++			_priority = unit.Mission.Priority;
++		}
+ 		AddChild(window);
+ 		// The window answers for its elements by name; each row of the list for itself.
+ 		window.SetTooltips(Tooltip, "stance_label", "stance_value", "priority_label", "priority_value",
+@@ -160,18 +197,27 @@ public partial class COrdersWindow : Control
+ 		{
+ 			_stanceValue = window.FindTextBox("stance_value");
+ 			_priorityValue = window.FindTextBox("priority_value");
+-			Wire(window, "decrease_stance_button", () => _stance = COrdersText.StepStance(_stance, -1));
+-			Wire(window, "increase_stance_button", () => _stance = COrdersText.StepStance(_stance, 1));
+-			Wire(window, "decrease_priority_button", () => _priority = COrdersText.StepPriority(_priority, -1));
+-			Wire(window, "increase_priority_button", () => _priority = COrdersText.StepPriority(_priority, 1));
++			Wire(window, "decrease_stance_button", () => StepStance(-1));
++			Wire(window, "increase_stance_button", () => StepStance(1));
++			Wire(window, "decrease_priority_button", () => StepPriority(-1));
++			Wire(window, "increase_priority_button", () => StepPriority(1));
+ 		}
+ 
+ 		if (isAir)
+ 		{
+-			_air = new CAirOrdersControls(_context, state, _player, unit, window, province, AirMemory.Shape);
++			_air = new CAirOrdersControls(_context, state, _player, unit, window, province,
++				_editing is null ? AirMemory.Shape : EAirAreaShape.Point);
+ 			_air.Changed += AirChanged;
+-			// The order kept is the last window's, or with none the unit's own.
+-			BuildRows(AirMemory.Order != EUnitOrder.None ? AirMemory.Order : unit.Order);
++			if (_editing is not null)
++			{
++				_air.Load(unit.Mission.Provinces.ToList(), unit.Mission.Time, unit.Mission.StartHour, unit.Mission.EndHour);
++				BuildRows(unit.Order);
++			}
++			else
++			{
++				// The order kept is the last window's, or with none the unit's own.
++				BuildRows(AirMemory.Order != EUnitOrder.None ? AirMemory.Order : unit.Order);
++			}
+ 		}
+ 		else if (_isLand)
+ 		{
+@@ -184,7 +230,7 @@ public partial class COrdersWindow : Control
+ 		}
+ 		else
+ 		{
+-			BuildRows(EUnitOrder.None);
++			BuildRows(_editing is null ? EUnitOrder.None : unit.Order);
+ 		}
+ 		ShowFigures();
+ 		Toggled?.Invoke();
+@@ -199,7 +245,11 @@ public partial class COrdersWindow : Control
+ 		}
+ 		if (_air is not null)
+ 		{
+-			AirMemory = new CAirOrdersMemory(_priority, _stance, _air.Shape, TickedOrder);
++			// An edit leaves what the next new order comes up with as it was.
++			if (_editing is null)
++			{
++				AirMemory = new CAirOrdersMemory(_priority, _stance, _air.Shape, TickedOrder);
++			}
+ 			_air = null;
+ 			AreaShown?.Invoke(null);
+ 		}
+@@ -211,6 +261,7 @@ public partial class COrdersWindow : Control
+ 		_list = null;
+ 		_boxes.Clear();
+ 		_unit = null;
++		_editing = null;
+ 		_ticked = -1;
+ 		_isLand = false;
+ 		_landDate = null;
+@@ -294,6 +345,11 @@ public partial class COrdersWindow : Control
+ 		{
+ 			return;
+ 		}
++		// A plain click of a point or a region moves the window and starts its list afresh: not while editing one.
++		if (_editing is not null && !shift && _air.Shape is EAirAreaShape.Point or EAirAreaShape.Region)
++		{
++			return;
++		}
+ 		if (_air.RightClick(province, shift))
+ 		{
+ 			_province = province;
+@@ -358,17 +414,45 @@ public partial class COrdersWindow : Control
+ 			if (entry.FindButton("checkbox") is { } box)
+ 			{
+ 				int row = index;
+-				box.Disabled = !_rows[index].MayGive;
+-				box.Pressed += () => Tick(row);
++				box.Disabled = !MayTick(index);
++				box.Pressed += () =>
++				{
++					_orderTouched = true;
++					Tick(row);
++				};
+ 				_boxes.Add(box);
+ 			}
+ 			_list?.Add(entry);
+ 		}
++		if (_editing is not null)
++		{
++			// The mission the unit has, and no suggestion in its place.
++			Tick(_rows.FindIndex(row => row.Order == keep));
++			return;
++		}
+ 		Tick(_air is null
+ 			? COrdersText.Suggested(_rows, state, _player, _unit!, target)
+ 			: CAirOrdersText.Suggested(_rows, state, _player, _unit!, target, keep));
+ 	}
+ 
++	/// <summary>Whether a row may be ticked: one that may be given, or while editing the mission the unit has already.</summary>
++	private bool MayTick(int row)
++	{
++		return _rows[row].MayGive || (_editing is not null && _rows[row].Order == _unit!.Order);
++	}
++
++	private void StepStance(int by)
++	{
++		_stance = COrdersText.StepStance(_stance, by);
++		_stanceTouched = true;
++	}
++
++	private void StepPriority(int by)
++	{
++		_priority = COrdersText.StepPriority(_priority, by);
++		_priorityTouched = true;
++	}
++
+ 	private void Wire(CGuiWindow window, string button, Action change)
+ 	{
+ 		if (window.FindButton(button) is { } found)
+@@ -384,7 +468,7 @@ public partial class COrdersWindow : Control
+ 	/// <summary>Ticks one row's box and clears the others: only one order is given.</summary>
+ 	private void Tick(int row)
+ 	{
+-		_ticked = row >= 0 && row < _rows.Count && _rows[row].MayGive ? row : -1;
++		_ticked = row >= 0 && row < _rows.Count && MayTick(row) ? row : -1;
+ 		for (int index = 0; index < _boxes.Count; index++)
+ 		{
+ 			_boxes[index].Checked = index == _ticked;
+@@ -412,6 +496,11 @@ public partial class COrdersWindow : Control
+ 	private void ShowAccept()
+ 	{
+ 		bool may = _ticked >= 0 && (_air is null || _air.HasProvinces);
++		if (_editing is not null)
++		{
++			// An edit needs no row, and no province for a mission that has none.
++			may = _air is null || !_air.AreaTouched || _air.HasProvinces;
++		}
+ 		if (_accept is not null)
+ 		{
+ 			_accept.Disabled = !may;
+@@ -431,8 +520,69 @@ public partial class COrdersWindow : Control
+ 		}
+ 	}
+ 
++	/// <summary>
++	/// An edit accepted: each unit keeps what it had but for what the player changed. One left on its mission has it
++	/// changed where it is; one given another mission is ordered anew.
++	/// </summary>
++	private void AcceptEdit()
++	{
++		CGameState state = _simulation.State;
++		bool dates = _air?.DatesTouched == true;
++		IReadOnlyList<int>? shown = _air?.Area?.Provinces.ToList();
++		foreach (CUnit unit in Units())
++		{
++			if (!CEditOrderCommand.MayEdit(unit))
++			{
++				continue;
++			}
++			EUnitOrder order = _orderTouched && _ticked >= 0 ? TickedOrder : unit.Order;
++			CCommand command;
++			if (order == unit.Order)
++			{
++				command = new CEditOrderCommand(_player.Tag, unit.Id,
++					_stanceTouched ? _stance : -1,
++					_priorityTouched && _air is null ? _priority : -1,
++					_air?.AreaTouched == true ? shown : null,
++					_air?.TimeTouched == true ? _air.Time : -1,
++					dates ? _air!.StartHour : -1,
++					dates ? _air!.EndHour : -1);
++			}
++			else
++			{
++				CMission mission = unit.Mission;
++				int stance = _stanceTouched ? _stance : mission.Stance;
++				if (_air is not null)
++				{
++					List<int> own = mission.Provinces
++						.Where(id => CAirMissions.MayList(state, unit, order, state.Province(id))).ToList();
++					command = new CSetUnitOrderCommand(_player.Tag, unit.Id, order, _province, stance, 0, 0,
++						_air.AreaTouched || own.Count == 0 ? shown : own,
++						_air.TimeTouched ? _air.Time : mission.Time,
++						dates ? _air.EndHour : mission.EndHour,
++						dates ? _air.StartHour : mission.StartHour);
++				}
++				else
++				{
++					command = new CSetUnitOrderCommand(_player.Tag, unit.Id, order, _province, stance,
++						_priorityTouched ? _priority : mission.Priority, _rows[_ticked].Convoy);
++				}
++			}
++			if (command.MayExecute(state))
++			{
++				_simulation.Post(command);
++				Ordered?.Invoke();
++			}
++		}
++		Close();
++	}
++
+ 	private void Accept()
+ 	{
++		if (_editing is not null)
++		{
++			AcceptEdit();
++			return;
++		}
+ 		if (_unit is not { } unit || _ticked < 0)
+ 		{
+ 			return;
+diff --git a/src/Screens/CUnitOrdersEntry.cs b/src/Screens/CUnitOrdersEntry.cs
+index d6a0981b..49484f8b 100644
+--- a/src/Screens/CUnitOrdersEntry.cs
++++ b/src/Screens/CUnitOrdersEntry.cs
+@@ -1,4 +1,5 @@
+ using System;
++using Godot;
+ using OpenHOI3.Gui;
+ using OpenHOI3.Interface.Screens;
+ using OpenHOI3.Interface.Tooltips;
+@@ -22,6 +23,9 @@ public sealed class CUnitOrdersEntry : CUnitPanelEntry
+ 	/// <summary>Raised when the button that cancels the order is pressed.</summary>
+ 	public event Action? CancelPressed;
+ 
++	/// <summary>Ours: the bar that names the order was clicked.</summary>
++	public event Action? EditPressed;
++
+ 	private CUnitOrdersEntry(CGuiWindow window, CGuiContext context, CGameState state, CUnit unit, bool mayCancel) : base(window)
+ 	{
+ 		_context = context;
+@@ -34,6 +38,17 @@ public sealed class CUnitOrdersEntry : CUnitPanelEntry
+ 			cancel.Pressed += () => CancelPressed?.Invoke();
+ 		}
+ 		AnswerFor(name => CUnitOrderTooltips.Orders(context.Localisation.Localise, unit, name), "orders");
++		if (_orders is not null)
++		{
++			_orders.MouseFilter = Control.MouseFilterEnum.Stop;
++			_orders.GuiInput += @event =>
++			{
++				if (@event is InputEventMouseButton { Pressed: false, ButtonIndex: MouseButton.Left })
++				{
++					EditPressed?.Invoke();
++				}
++			};
++		}
+ 		Update();
+ 	}
+ 
+diff --git a/src/Screens/CUnitPanel.cs b/src/Screens/CUnitPanel.cs
+index 59609b6b..182be71f 100644
+--- a/src/Screens/CUnitPanel.cs
++++ b/src/Screens/CUnitPanel.cs
+@@ -234,6 +234,9 @@ public partial class CUnitPanel : Control
+ 	/// <summary>Raised when the panel has posted an order that changes where units stand on the map.</summary>
+ 	public event Action? Ordered;
+ 
++	/// <summary>Ours: a unit's mission is to be changed.</summary>
++	public event Action<CUnit>? EditOrdersWanted;
++
+ 	/// <summary>The multi-unit panel's reorganise button: the two units, the first selected first.</summary>
+ 	public event Action<CUnit, CUnit>? ReorganiseWanted;
+ 
+@@ -589,6 +592,10 @@ public partial class CUnitPanel : Control
+ 		if (CUnitOrdersEntry.Create(_context, state, unit, mayCancel: _player is not null) is { } orders)
+ 		{
+ 			orders.CancelPressed += () => CancelOrder(unit);
++			if (mayOrder)
++			{
++				orders.EditPressed += () => EditOrdersWanted?.Invoke(unit);
++			}
+ 			Add(orders);
+ 		}
+ 		// A headquarters has a row for the AI that may command it; a division has none.
+-- 
+2.43.0
+

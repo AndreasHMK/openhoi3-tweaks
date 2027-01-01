@@ -1,0 +1,119 @@
+From e8cd4455fb5fa7eb96693969eb4f6a17d8f2c604 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 1 Jan 2027 21:17:37 +0100
+Subject: [PATCH] Tweak 11: the mission area is kept when the mission changes
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ lib/OpenHOI3.Sim/Missions/CAirArea.cs | 10 +++++++++
+ src/Screens/CAirOrdersControls.cs     | 30 +++++++++++++++++++++++++++
+ 2 files changed, 40 insertions(+)
+
+diff --git a/lib/OpenHOI3.Sim/Missions/CAirArea.cs b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+index 2452d299..810384fb 100644
+--- a/lib/OpenHOI3.Sim/Missions/CAirArea.cs
++++ b/lib/OpenHOI3.Sim/Missions/CAirArea.cs
+@@ -182,6 +182,16 @@ public sealed class CAirArea
+ 	}
+ 
+ 	/// <summary>Shift with a right click for a region: every province of the province's first region, or itself.</summary>
++	/// <summary>The list replaced by these provinces, each only where the order may list it.</summary>
++	public void Load(IEnumerable<int> provinces)
++	{
++		_provinces.Clear();
++		foreach (int id in provinces)
++		{
++			Add(id);
++		}
++	}
++
+ 	public void AddRegionOf(int province)
+ 	{
+ 		if (FirstRegion(province) is { } region)
+diff --git a/src/Screens/CAirOrdersControls.cs b/src/Screens/CAirOrdersControls.cs
+index 54192df4..559b838e 100644
+--- a/src/Screens/CAirOrdersControls.cs
++++ b/src/Screens/CAirOrdersControls.cs
+@@ -40,6 +40,8 @@ public sealed class CAirOrdersControls
+ 	private long _takenAngle = CAirOrdersText.AngleStart;
+ 	private long _takenWidth = CAirOrdersText.WidthStart;
+ 	private int _province;
++	/// <summary>The provinces as the player last left them, carried from one mission's list to the next.</summary>
++	private List<int>? _chosen;
+ 
+ 	/// <summary>Raised when the area or what may be accepted has changed: the map and accept are to be redone.</summary>
+ 	public event Action? Changed;
+@@ -163,6 +165,7 @@ public sealed class CAirOrdersControls
+ 		Area.SetAngle(CAirOrdersText.TurnAt(_takenAngle));
+ 		Area.SetWidth(CAirOrdersText.TurnAt(_takenWidth));
+ 		Area.SetRange(CAirOrdersText.RangeAt(_unit, _takenRange));
++		KeepChosen();
+ 		Changed?.Invoke();
+ 	}
+ 
+@@ -171,6 +174,29 @@ public sealed class CAirOrdersControls
+ 	/// (<c>transport.md</c>, section 13.4): every frame the window is up, as the original's update does, and as it is
+ 	/// accepted - so the start follows the clock while the window stays open.
+ 	/// </summary>
++	/// <summary>The player's own list put into a new mission's area, less what that mission may not list; with nothing left, the shape's.</summary>
++	private void KeepChosen()
++	{
++		if (_chosen is null || Area is null)
++		{
++			return;
++		}
++		var fresh = new List<int>(Area.Provinces);
++		Area.Load(_chosen);
++		if (Area.Provinces.Count == 0)
++		{
++			Area.Load(fresh);
++		}
++	}
++
++	private void Choose()
++	{
++		if (Area is not null)
++		{
++			_chosen = new List<int>(Area.Provinces);
++		}
++	}
++
+ 	public void HoldStart(EUnitOrder order)
+ 	{
+ 		if (order == EUnitOrder.Paradrop)
+@@ -183,6 +209,7 @@ public sealed class CAirOrdersControls
+ 	public void SetProvince(int province)
+ 	{
+ 		_province = province;
++		_chosen = null;
+ 		ShowDayTime();
+ 	}
+ 
+@@ -213,6 +240,7 @@ public sealed class CAirOrdersControls
+ 			default:
+ 				return true;
+ 		}
++		Choose();
+ 		Changed?.Invoke();
+ 		return false;
+ 	}
+@@ -237,6 +265,7 @@ public sealed class CAirOrdersControls
+ 		if (Area is not null)
+ 		{
+ 			Area.SetShape(shape);
++			Choose();
+ 			Changed?.Invoke();
+ 		}
+ 	}
+@@ -264,6 +293,7 @@ public sealed class CAirOrdersControls
+ 	private void AreaMoved()
+ 	{
+ 		ShowFigures();
++		Choose();
+ 		Changed?.Invoke();
+ 	}
+ 
+-- 
+2.43.0
+
