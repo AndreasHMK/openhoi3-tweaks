@@ -1,0 +1,257 @@
+From 7bbdbcfe9fe4a8ac1e08f20bf5d524eca84a8eb8 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 08:48:41 +0100
+Subject: [PATCH] Tweak 15: units on one mission start it at different places
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ .../Commands/CEditOrderCommand.cs             |   1 +
+ lib/OpenHOI3.Sim/Missions/CBombingMissions.cs |   2 +-
+ lib/OpenHOI3.Sim/Missions/CMissionSpread.cs   | 175 ++++++++++++++++++
+ lib/OpenHOI3.Sim/Missions/CMissions.cs        |   2 +-
+ lib/OpenHOI3.Sim/Movement/CUnitOrders.cs      |   2 +
+ 5 files changed, 180 insertions(+), 2 deletions(-)
+ create mode 100644 lib/OpenHOI3.Sim/Missions/CMissionSpread.cs
+
+diff --git a/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs b/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
+index a8378ad5..1719f87a 100644
+--- a/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
++++ b/lib/OpenHOI3.Sim/Commands/CEditOrderCommand.cs
+@@ -102,6 +102,7 @@ public sealed class CEditOrderCommand : CCommand
+ 		{
+ 			CAirIntercept.BuildWatch(state, unit);
+ 		}
++		CMissionSpread.Arrange(state, unit);
+ 		// A target no longer in the list is picked again.
+ 		if (mission.Destination != 0 && !mission.Provinces.Contains(mission.Destination))
+ 		{
+diff --git a/lib/OpenHOI3.Sim/Missions/CBombingMissions.cs b/lib/OpenHOI3.Sim/Missions/CBombingMissions.cs
+index 3b715836..637f5a71 100644
+--- a/lib/OpenHOI3.Sim/Missions/CBombingMissions.cs
++++ b/lib/OpenHOI3.Sim/Missions/CBombingMissions.cs
+@@ -262,7 +262,7 @@ public static class CBombingMissions
+ 	/// <summary>The order's own pick of a province - the air supply's is its own (<c>transport.md</c>, section 13.5).</summary>
+ 	private static int Pick(CGameState state, CUnit unit)
+ 	{
+-		return unit.Order == EUnitOrder.AirSupply ? CAirSupply.Pick(state, unit) : CBombingProvinces.Pick(state, unit);
++		return unit.Order == EUnitOrder.AirSupply ? CAirSupply.Pick(state, unit) : CMissionSpread.PickElsewhere(state, unit, CBombingProvinces.Pick);
+ 	}
+ 
+ 	private static bool HasListed(CGameState state, CUnit unit)
+diff --git a/lib/OpenHOI3.Sim/Missions/CMissionSpread.cs b/lib/OpenHOI3.Sim/Missions/CMissionSpread.cs
+new file mode 100644
+index 00000000..eaadc2ac
+--- /dev/null
++++ b/lib/OpenHOI3.Sim/Missions/CMissionSpread.cs
+@@ -0,0 +1,175 @@
++using System.Collections.Generic;
++using System.Linq;
++using OpenHOI3.Sim.Countries;
++using OpenHOI3.Sim.Provinces;
++using OpenHOI3.Sim.Units;
++
++namespace OpenHOI3.Sim.Missions;
++
++/// <summary>
++/// Ours: the player's units on one mission from one base over one area do not all start it the same way. Nothing here is
++/// kept beyond what a save already holds: a round is spread by turning each unit's list of provinces, a bomber's choice
++/// by looking at where the others are flying, and a patrol's by its place among the others.
++/// </summary>
++public static class CMissionSpread
++{
++	/// <summary>Whether a mission goes round its list in order, so that the first province of the list is its start.</summary>
++	private static bool GoesRound(EUnitOrder order)
++	{
++		return order is EUnitOrder.AirSuperiority or EUnitOrder.GroundAttack or EUnitOrder.NavalStrike;
++	}
++
++	/// <summary>The player's own unit, no agent anywhere above it: the AI's units are left as they were.</summary>
++	private static bool IsPlayers(CGameState state, CUnit unit)
++	{
++		if (state.Country(unit.Owner) is not { } country || country.UnitAi.RunsUnits)
++		{
++			return false;
++		}
++		for (CUnit? at = unit; at is not null; at = at.Parent)
++		{
++			if (at.Agent is not null || at.Invasion is not null)
++			{
++				return false;
++			}
++		}
++		return true;
++	}
++
++	/// <summary>
++	/// The unit and the others it is to be spread among, by number: the player's, of its kind, on its mission from its
++	/// base, and with at least half of the shorter of the two lists shared - or a fleet's patrol round the same province.
++	/// </summary>
++	private static List<CUnit> Group(CGameState state, CUnit unit)
++	{
++		return state.Country(unit.Owner)!.AllUnits()
++			.Where(other => other == unit || (!other.IsRemoved && other.Kind == unit.Kind && other.Order == unit.Order
++				&& other.Base == unit.Base && IsPlayers(state, other) && SameArea(unit, other)))
++			.OrderBy(other => other.Id)
++			.ToList();
++	}
++
++	private static bool SameArea(CUnit one, CUnit other)
++	{
++		if (one.Order == EUnitOrder.Patrol)
++		{
++			return one.OrderProvince == other.OrderProvince;
++		}
++		int shared = one.Mission.Provinces.Intersect(other.Mission.Provinces).Count();
++		return shared > 0 && shared * 2 >= System.Math.Min(one.Mission.Provinces.Count, other.Mission.Provinces.Count);
++	}
++
++	/// <summary>
++	/// Called when a mission is given or its area changed: each unit of the group has its list turned to start a share of
++	/// the way round, so that with no more units than provinces no two start at the same one.
++	/// </summary>
++	public static void Arrange(CGameState state, CUnit unit)
++	{
++		if (!GoesRound(unit.Order) || !IsPlayers(state, unit))
++		{
++			return;
++		}
++		List<CUnit> group = Group(state, unit);
++		if (group.Count < 2)
++		{
++			return;
++		}
++		// One order of the provinces for all: the first unit's, and after it whatever only others have.
++		List<int> all = group.SelectMany(member => member.Mission.Provinces).Distinct().ToList();
++		for (int place = 0; place < group.Count; place++)
++		{
++			CMission mission = group[place].Mission;
++			var own = new HashSet<int>(mission.Provinces);
++			List<int> list = all.Where(own.Contains).ToList();
++			if (list.Count == 0)
++			{
++				continue;
++			}
++			int start = place * list.Count / group.Count;
++			mission.Provinces.Clear();
++			mission.Provinces.AddRange(list.Skip(start));
++			mission.Provinces.AddRange(list.Take(start));
++			Restart(state, group[place]);
++		}
++	}
++
++	/// <summary>
++	/// A unit that has not yet left its base is sent to its new start - several ordered together while the game stands
++	/// would otherwise keep what they first made for. One further out finishes the leg it is on; one after an enemy is
++	/// left alone.
++	/// </summary>
++	private static void Restart(CGameState state, CUnit unit)
++	{
++		CMission mission = unit.Mission;
++		if (unit.Location != unit.Base || mission.LiveTarget is not null)
++		{
++			return;
++		}
++		if (!unit.IsMoving)
++		{
++			mission.Destination = 0;
++			return;
++		}
++		int start = mission.Provinces[0];
++		if (mission.Destination == 0 || mission.Destination == start)
++		{
++			return;
++		}
++		CCountry country = state.Country(unit.Owner)!;
++		if (unit.Order == EUnitOrder.AirSuperiority)
++		{
++			if (CAirMissions.GoTo(state, country, unit, start))
++			{
++				mission.Destination = start;
++			}
++			return;
++		}
++		mission.Destination = start;
++		CAirMissions.FlyTo(state, country, unit, state.Province(start));
++	}
++
++	/// <summary>
++	/// A bombing mission's pick made among the provinces no other unit of the group is flying at; among all of them
++	/// where that leaves nothing to pick.
++	/// </summary>
++	public static int PickElsewhere(CGameState state, CUnit unit, System.Func<CGameState, CUnit, int> pick)
++	{
++		if (!IsPlayers(state, unit))
++		{
++			return pick(state, unit);
++		}
++		var taken = new HashSet<int>(Group(state, unit).Where(other => other != unit)
++			.Select(other => other.Mission.Destination).Where(id => id != 0));
++		taken.Remove(unit.Mission.Destination);
++		List<int> list = unit.Mission.Provinces;
++		if (!list.Any(taken.Contains) || list.All(taken.Contains))
++		{
++			return pick(state, unit);
++		}
++		var whole = new List<int>(list);
++		list.RemoveAll(taken.Contains);
++		int picked = pick(state, unit);
++		list.Clear();
++		list.AddRange(whole);
++		return picked != 0 ? picked : pick(state, unit);
++	}
++
++	/// <summary>
++	/// Which edge of the patrol's province its round starts from: the fleets of a group share out the sea provinces
++	/// beside it. Nought for a fleet alone, which patrols as before.
++	/// </summary>
++	public static int PatrolShift(CGameState state, CUnit unit)
++	{
++		if (unit.Order != EUnitOrder.Patrol || !IsPlayers(state, unit))
++		{
++			return 0;
++		}
++		List<CUnit> group = Group(state, unit);
++		CProvinceEdge[] edges = state.Province(unit.OrderProvince).Edges;
++		List<int> seas = Enumerable.Range(0, edges.Length)
++			.Where(index => edges[index].To > 0 && edges[index].To < state.Provinces.Count
++				&& state.Province(edges[index].To).IsSea)
++			.ToList();
++		return group.Count < 2 || seas.Count == 0 ? 0 : seas[group.IndexOf(unit) * seas.Count / group.Count];
++	}
++}
+diff --git a/lib/OpenHOI3.Sim/Missions/CMissions.cs b/lib/OpenHOI3.Sim/Missions/CMissions.cs
+index e15509e8..819807c0 100644
+--- a/lib/OpenHOI3.Sim/Missions/CMissions.cs
++++ b/lib/OpenHOI3.Sim/Missions/CMissions.cs
+@@ -290,7 +290,7 @@ public static class CMissions
+ 		}
+ 		else if (mission.Round < count)
+ 		{
+-			int to = centre.Edges[mission.Round].To;
++			int to = centre.Edges[(mission.Round + CMissionSpread.PatrolShift(state, unit)) % count].To;
+ 			mission.Round++;
+ 			if (to <= 0 || to >= state.Provinces.Count)
+ 			{
+diff --git a/lib/OpenHOI3.Sim/Movement/CUnitOrders.cs b/lib/OpenHOI3.Sim/Movement/CUnitOrders.cs
+index 634b780e..c18a2594 100644
+--- a/lib/OpenHOI3.Sim/Movement/CUnitOrders.cs
++++ b/lib/OpenHOI3.Sim/Movement/CUnitOrders.cs
+@@ -285,12 +285,14 @@ public static class CUnitOrders
+ 		if (CAirMissions.IsAirMission(order))
+ 		{
+ 			CAirMissions.SetProvinces(state, unit, provinces ?? new[] { province });
++			CMissionSpread.Arrange(state, unit);
+ 			CAirMissions.Start(state, country, unit);
+ 			return;
+ 		}
+ 		if (CBombingOrders.IsBombingMission(order))
+ 		{
+ 			CAirMissions.SetProvinces(state, unit, provinces ?? new[] { province });
++			CMissionSpread.Arrange(state, unit);
+ 			CBombingMissions.Start(state, country, unit);
+ 			return;
+ 		}
+-- 
+2.43.0
+
