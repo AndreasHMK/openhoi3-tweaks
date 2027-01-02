@@ -1,0 +1,115 @@
+From 3a8ce281f7c018914bac3b2c6d851af9c5f165d4 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Sat, 2 Jan 2027 09:18:56 +0100
+Subject: [PATCH] Tweak 16: Ctrl and a click on a base selects the units based
+ there
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01QnjELoabKvu5gCrytKRTX2
+---
+ lib/OpenHOI3.Interface/Map/CMapBuildings.cs | 23 ++++++++++
+ src/Map/CMapView.cs                         | 47 +++++++++++++++++++++
+ 2 files changed, 70 insertions(+)
+
+diff --git a/lib/OpenHOI3.Interface/Map/CMapBuildings.cs b/lib/OpenHOI3.Interface/Map/CMapBuildings.cs
+index 44c8f0f2..ef9eabeb 100644
+--- a/lib/OpenHOI3.Interface/Map/CMapBuildings.cs
++++ b/lib/OpenHOI3.Interface/Map/CMapBuildings.cs
+@@ -180,6 +180,29 @@ public static class CMapBuildings
+ 		return units;
+ 	}
+ 
++	/// <summary>
++	/// Ours: every unit of a country based at a port or an airfield, out on a mission or not - what Ctrl and a click on
++	/// the base selects. A carrier's air groups go with their fleet and are left out. In the order of their numbers.
++	/// </summary>
++	public static List<CUnit> BasedAt(CGameState state, CCountryTag player, int province, EMapBuilding kind)
++	{
++		EUnitKind wanted = kind == EMapBuilding.Port ? EUnitKind.Navy : EUnitKind.Air;
++		var units = new List<CUnit>();
++		if (kind == EMapBuilding.Other || state.Country(player) is not { } country)
++		{
++			return units;
++		}
++		foreach (CUnit unit in country.AllUnits())
++		{
++			if (unit.Kind == wanted && unit.Base == province && unit.CarriedBy is null && !unit.IsRemoved)
++			{
++				units.Add(unit);
++			}
++		}
++		units.Sort((a, b) => a.Id.CompareTo(b.Id));
++		return units;
++	}
++
+ 	/// <summary>
+ 	/// The unit a click on a port or an airfield selects, or null: the next of the
+ 	/// player's units there after the one selected, round to the first again. With none
+diff --git a/src/Map/CMapView.cs b/src/Map/CMapView.cs
+index 1259c883..ea4bc94e 100644
+--- a/src/Map/CMapView.cs
++++ b/src/Map/CMapView.cs
+@@ -2222,6 +2222,49 @@ public partial class CMapView : Node2D
+ 	/// The release of the left button where it was no drag: what is under the pointer is selected, or with Shift added
+ 	/// or taken out, or with Ctrl brings the land units under it (selection.md, section 2.1).
+ 	/// </summary>
++	/// <summary>
++	/// Ours: Ctrl and a click on a port or an airfield selects all the player's units based there. Answers false where
++	/// there is none to select, and the click goes on as before; a land unit's counter keeps Ctrl's own meaning.
++	/// </summary>
++	private bool SelectBase(Vector2 clicked)
++	{
++		if (_counters is null || Player is not { } player || _counters.Markers.At(clicked) is not null)
++		{
++			return false;
++		}
++		int province = 0;
++		EMapBuilding kind = EMapBuilding.Other;
++		if (_counters.AirMap.AirBaseAt(clicked) is int airfield and > 0)
++		{
++			(province, kind) = (airfield, EMapBuilding.Airfield);
++		}
++		else if (_counters.UnitAt(clicked) is { } under && CSelection.KindOf(under) == ESelectionKind.Land)
++		{
++			return false;
++		}
++		else if (_counters.NavalMap.NavalBaseAt(clicked) is int port and > 0)
++		{
++			(province, kind) = (port, EMapBuilding.Port);
++		}
++		else if (_counters.Buildings.At(clicked) is { Kind: not EMapBuilding.Other } picture)
++		{
++			(province, kind) = (picture.Province, picture.Kind);
++		}
++		List<CUnit> based = province > 0 ? CMapBuildings.BasedAt(_state, player, province, kind) : new List<CUnit>();
++		if (based.Count == 0)
++		{
++			return false;
++		}
++		_units.Clear();
++		Select(0);
++		foreach (CUnit unit in based)
++		{
++			_units.Add(unit, player);
++		}
++		UnitsChanged();
++		return true;
++	}
++
+ 	private void Click(InputEventMouseButton click)
+ 	{
+ 		// Alt with the Wiki asks it first, selecting nothing - but not while a unit or a building is being placed, when the
+@@ -2242,6 +2285,10 @@ public partial class CMapView : Node2D
+ 		}
+ 		bool shift = click.ShiftPressed;
+ 		bool anything = _units.Count > 0 || _selection.Count > 0;
++		if (click.CtrlPressed && !shift && _places is null && SelectBase(ScreenToMap(click.Position)))
++		{
++			return;
++		}
+ 		// A counter is over the province it stands in, so it is asked first - but
+ 		// not while a unit is being placed, when the click is for the province.
+ 		Vector2 clicked = ScreenToMap(click.Position);
+-- 
+2.43.0
+
